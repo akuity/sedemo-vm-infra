@@ -1,0 +1,85 @@
+name: aws-bake-base-image
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: aws-bake
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-west-2
+
+jobs:
+  bake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Compute AMI name
+        run: |
+          {
+            echo "TEMPLATE_NAME=ubuntu-2404-arm64-base-$(date -u +%Y%m%d%H%M)"
+            echo "BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::218691292270:role/sedemo-deploy-anywhere-vm-gha
+          aws-region: us-west-2
+
+      - uses: hashicorp/setup-packer@v3.4.0
+        with:
+          version: "1.16.3"
+
+      - name: Packer build
+        working-directory: packer/aws-ubuntu-2404
+        run: |
+          packer init .
+          packer build -color=false \
+            -var "template_name=${TEMPLATE_NAME}" \
+            -var "build_timestamp=${BUILT}" \
+            .
+
+      # The record lives in aws/images. The Proxmox demo watches the top-level
+      # images directory, so an AWS file there would start a rollout of that demo.
+      - name: Record AMI in aws/images/base.json
+        run: |
+          # The manifest's artifact id is "<region>:<ami id>".
+          ami_id="$(jq -er '.builds[-1].artifact_id | split(":")[1] | select(startswith("ami-"))' \
+            packer/aws-ubuntu-2404/manifest.json)"
+          mkdir -p aws/images
+          jq -n \
+            --arg template "$TEMPLATE_NAME" \
+            --arg ami_id "$ami_id" \
+            --arg region "$AWS_REGION" \
+            --arg arch arm64 \
+            --arg built "$BUILT" \
+            --arg packer_commit "$GITHUB_SHA" \
+            '{template: $template, ami_id: $ami_id, region: $region, arch: $arch, built: $built, packer_commit: $packer_commit}' \
+            > aws/images/base.json
+          cat aws/images/base.json
+          cp packer/aws-ubuntu-2404/packages.txt aws/images/packages.txt
+          echo "$(wc -l < aws/images/packages.txt) packages recorded in aws/images/packages.txt"
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add aws/images
+          git commit -m "chore(aws-images): bake ${TEMPLATE_NAME}"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### AWS base image bake"
+            echo "- template: \`${TEMPLATE_NAME:-n/a}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
