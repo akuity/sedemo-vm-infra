@@ -1,0 +1,41 @@
+name: aws-sleep
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      now:
+        description: Stop at once, without the grace period after a converge or wake
+        type: boolean
+        default: false
+
+jobs:
+  sleep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [dev, qa, sit, uat, prod]
+    # The stage's lock: waits for a running converge or wake.
+    concurrency:
+      group: deploy-anywhere-vm-${{ matrix.stage }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::218691292270:role/sedemo-deploy-anywhere-vm-gha
+          aws-region: us-west-2
+
+      - name: Sleep
+        env:
+          STAGE: ${{ matrix.stage }}
+          # A scheduled run has no inputs, so now would be empty.
+          SLEEP_NOW: "${{ inputs.now || false }}"
+        run: scripts/aws-sleep.sh "$STAGE"

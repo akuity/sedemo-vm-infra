@@ -1,0 +1,125 @@
+name: aws-converge-stage
+
+# Deploys one stage. Called only by aws-converge.yml.
+on:
+  workflow_call:
+    inputs:
+      stage:
+        description: Stage to converge
+        type: string
+        required: true
+      platform_ref:
+        description: Commit SHA on sedemo-platform branch rendered/deploy-anywhere-vm/<stage>
+        type: string
+        required: true
+
+jobs:
+  converge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+    # The stage's lock, shared with wake, sleep and destroy. It is on the job, so
+    # a caller must not take it too. Without queue: max a third run would cancel
+    # the one that is waiting.
+    concurrency:
+      group: deploy-anywhere-vm-${{ inputs.stage }}
+      queue: max
+    env:
+      CRANE_VERSION: v0.22.1
+      CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      ANSIBLE_CORE_VERSION: "2.21.4"
+      TOOLS_DIR: /home/runner/.cache/deploy-anywhere-vm
+      ANSIBLE_COLLECTIONS_PATH: /home/runner/.cache/deploy-anywhere-vm/collections
+    steps:
+      # No fallback to the branch head: it can hold a release nobody approved.
+      - name: Check platform_ref
+        id: ref
+        env:
+          STAGE: ${{ inputs.stage }}
+          PLATFORM_REF: ${{ inputs.platform_ref }}
+        run: |
+          if [ -z "$PLATFORM_REF" ]; then
+            echo "::error::platform_ref is required: only a Kargo promotion deploys"
+            exit 1
+          fi
+          if ! [[ "$PLATFORM_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::platform_ref must be a full commit SHA, got '${PLATFORM_REF}'"
+            exit 1
+          fi
+          branch="rendered/deploy-anywhere-vm/${STAGE}"
+          repo="$(mktemp -d)"
+          git init -q --bare "$repo"
+          if ! git -C "$repo" fetch -q --no-tags https://github.com/akuity/sedemo-platform.git \
+            "refs/heads/${branch}:refs/heads/${branch}"; then
+            echo "::error::cannot fetch ${branch} of sedemo-platform"
+            exit 1
+          fi
+          if ! git -C "$repo" merge-base --is-ancestor "$PLATFORM_REF" "refs/heads/${branch}"; then
+            echo "::error::${PLATFORM_REF} is not on ${branch}"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: akuity/sedemo-platform
+          ref: ${{ inputs.platform_ref }}
+          path: platform
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::218691292270:role/sedemo-deploy-anywhere-vm-gha
+          aws-region: us-west-2
+
+      - uses: opentofu/setup-opentofu@v2.0.2
+        with:
+          tofu_version: "1.13.12"
+          tofu_wrapper: false
+
+      - name: Install crane
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/crane.tar.gz" \
+            "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Cached and shared with the other workflow that runs Ansible. Ubuntu 24.04
+      # blocks --user pip installs (PEP 668), so use a venv.
+      - name: Restore Ansible
+        id: ansible
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ env.TOOLS_DIR }}
+          key: deploy-anywhere-vm-ansible-${{ runner.os }}-${{ runner.arch }}-${{ env.ANSIBLE_CORE_VERSION }}-${{ hashFiles('ansible/aws-requirements.yml') }}
+
+      - name: Install Ansible
+        if: steps.ansible.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$TOOLS_DIR/ansible-venv"
+          "$TOOLS_DIR/ansible-venv/bin/pip" install -q "ansible-core==${ANSIBLE_CORE_VERSION}" boto3
+          "$TOOLS_DIR/ansible-venv/bin/ansible-galaxy" collection install \
+            -r ansible/aws-requirements.yml -p "$ANSIBLE_COLLECTIONS_PATH"
+
+      - name: Put Ansible on PATH
+        run: echo "$TOOLS_DIR/ansible-venv/bin" >> "$GITHUB_PATH"
+
+      # GitHub disables schedules in a public repo after 60 days without
+      # activity. First, so a failed converge still leaves the sleep enabled.
+      - name: Enable the nightly sleep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable aws-sleep.yml
+
+      - name: Converge
+        env:
+          STAGE: ${{ inputs.stage }}
+          TF_IN_AUTOMATION: "1"
+        run: scripts/aws-converge.sh "$STAGE" "$GITHUB_WORKSPACE/platform"

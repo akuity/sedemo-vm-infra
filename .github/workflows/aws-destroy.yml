@@ -1,0 +1,84 @@
+name: aws-destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type deploy-anywhere-vm to destroy the VMs of every stage
+        type: string
+        required: true
+      delete_amis:
+        description: Also delete the baked AMIs and their snapshots
+        type: boolean
+        default: false
+
+jobs:
+  confirm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "deploy-anywhere-vm" ]; then
+            echo "::error::confirm must be deploy-anywhere-vm; nothing was destroyed"
+            exit 1
+          fi
+
+  destroy:
+    needs: [confirm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [dev, qa, sit, uat, prod]
+    # The stage's lock: waits for a running converge, wake or sleep.
+    concurrency:
+      group: deploy-anywhere-vm-${{ matrix.stage }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::218691292270:role/sedemo-deploy-anywhere-vm-gha
+          aws-region: us-west-2
+
+      - uses: opentofu/setup-opentofu@v2.0.2
+        with:
+          tofu_version: "1.13.12"
+          tofu_wrapper: false
+
+      - name: Destroy
+        env:
+          STAGE: ${{ matrix.stage }}
+          TF_IN_AUTOMATION: "1"
+        run: scripts/aws-destroy.sh "$STAGE"
+
+  cleanup:
+    needs: [confirm, destroy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::218691292270:role/sedemo-deploy-anywhere-vm-gha
+          aws-region: us-west-2
+
+      - name: Delete AMIs
+        if: ${{ inputs.delete_amis }}
+        run: scripts/aws-delete-amis.sh
+
+      - name: Check that nothing is left
+        run: scripts/aws-verify-empty.sh

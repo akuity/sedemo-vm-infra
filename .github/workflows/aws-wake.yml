@@ -1,0 +1,66 @@
+name: aws-wake
+
+# Starts the VMs that exist. It deploys nothing and creates nothing, so it takes
+# no inputs and never looks at a release.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  wake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [dev, qa, sit, uat, prod]
+    # The stage's lock: waits for a running converge or sleep.
+    concurrency:
+      group: deploy-anywhere-vm-${{ matrix.stage }}
+      queue: max
+    env:
+      ANSIBLE_CORE_VERSION: "2.21.4"
+      TOOLS_DIR: /home/runner/.cache/deploy-anywhere-vm
+      ANSIBLE_COLLECTIONS_PATH: /home/runner/.cache/deploy-anywhere-vm/collections
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::218691292270:role/sedemo-deploy-anywhere-vm-gha
+          aws-region: us-west-2
+
+      # Cached and shared with the other workflow that runs Ansible. Ubuntu 24.04
+      # blocks --user pip installs (PEP 668), so use a venv.
+      - name: Restore Ansible
+        id: ansible
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ env.TOOLS_DIR }}
+          key: deploy-anywhere-vm-ansible-${{ runner.os }}-${{ runner.arch }}-${{ env.ANSIBLE_CORE_VERSION }}-${{ hashFiles('ansible/aws-requirements.yml') }}
+
+      - name: Install Ansible
+        if: steps.ansible.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$TOOLS_DIR/ansible-venv"
+          "$TOOLS_DIR/ansible-venv/bin/pip" install -q "ansible-core==${ANSIBLE_CORE_VERSION}" boto3
+          "$TOOLS_DIR/ansible-venv/bin/ansible-galaxy" collection install \
+            -r ansible/aws-requirements.yml -p "$ANSIBLE_COLLECTIONS_PATH"
+
+      - name: Put Ansible on PATH
+        run: echo "$TOOLS_DIR/ansible-venv/bin" >> "$GITHUB_PATH"
+
+      # GitHub disables schedules in a public repo after 60 days without
+      # activity. First, so a failed wake still leaves the sleep enabled.
+      - name: Enable the nightly sleep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable aws-sleep.yml
+
+      - name: Wake
+        env:
+          STAGE: ${{ matrix.stage }}
+        run: scripts/aws-wake.sh "$STAGE"
