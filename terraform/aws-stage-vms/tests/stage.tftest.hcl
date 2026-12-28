@@ -1,0 +1,137 @@
+# Plan-only tests with a mocked provider: no AWS call, no credentials, no state.
+mock_provider "aws" {}
+
+override_data {
+  target = data.aws_subnets.private
+  values = {
+    ids = ["subnet-0bbbbbbbbbbbbbbbb", "subnet-0aaaaaaaaaaaaaaaa"]
+  }
+}
+
+variables {
+  stage  = "dev"
+  ami_id = "ami-0123456789abcdef0"
+}
+
+run "rejects_unknown_stage" {
+  command = plan
+
+  variables {
+    stage = "bogus"
+  }
+
+  expect_failures = [var.stage]
+}
+
+run "rejects_malformed_ami_id" {
+  command = plan
+
+  variables {
+    ami_id = "9101"
+  }
+
+  expect_failures = [var.ami_id]
+}
+
+run "prod_has_two_vms_in_different_subnets" {
+  command = plan
+
+  variables {
+    stage = "prod"
+  }
+
+  assert {
+    condition     = output.vm_names == ["prod-1", "prod-2"]
+    error_message = "vm_names must be prod-1, prod-2 in rollout order."
+  }
+
+  assert {
+    condition     = aws_instance.vm["prod-1"].subnet_id != aws_instance.vm["prod-2"].subnet_id
+    error_message = "subnet_id: prod-1 and prod-2 must be in different subnets."
+  }
+}
+
+run "dev_tags" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_instance.vm["dev"].tags["demo"] == "deploy-anywhere-vm" &&
+      aws_instance.vm["dev"].tags["stage"] == "dev" &&
+      aws_instance.vm["dev"].tags["Name"] == "deploy-anywhere-vm-dev"
+    )
+    error_message = "tags: the instance must carry demo, stage and Name."
+  }
+
+  assert {
+    condition = (
+      try(aws_instance.vm["dev"].volume_tags["demo"], "") == "deploy-anywhere-vm" &&
+      try(aws_instance.vm["dev"].volume_tags["stage"], "") == "dev"
+    )
+    error_message = "volume_tags: the volumes must carry demo and stage."
+  }
+
+  assert {
+    condition = local.tags == {
+      demo                = "deploy-anywhere-vm"
+      stage               = "dev"
+      cost_center         = "sales"
+      Team                = "Sales Engineering"
+      iac                 = "true"
+      critical_until      = "2035-12-31"
+      data_classification = "low"
+      purpose             = "ARAD - Akuity Reference Architecture Demo"
+    }
+    error_message = "local.tags must be exactly demo, stage and the six cost tags."
+  }
+
+  # Spelled out so that any extra key, such as a copied staff tag, fails here.
+  assert {
+    condition = join(",", sort([for k in keys(local.tags) : lower(k)])) == join(",", [
+      "cost_center", "critical_until", "data_classification", "demo", "iac", "purpose", "stage", "team",
+    ])
+    error_message = "local.tags keys: a key is missing or extra."
+  }
+
+  assert {
+    condition     = aws_instance.vm["dev"].tags == tomap(merge(local.tags, { Name = "deploy-anywhere-vm-dev" }))
+    error_message = "tags must equal local.tags plus Name."
+  }
+
+  assert {
+    condition     = try(aws_instance.vm["dev"].volume_tags == tomap(merge(local.tags, { Name = "deploy-anywhere-vm-dev" })), false)
+    error_message = "volume_tags must equal local.tags plus Name."
+  }
+}
+
+run "dev_instance_is_private" {
+  command = plan
+
+  assert {
+    condition     = aws_instance.vm["dev"].instance_type == "t4g.micro"
+    error_message = "instance_type must default to t4g.micro."
+  }
+
+  assert {
+    condition     = aws_instance.vm["dev"].associate_public_ip_address == false
+    error_message = "associate_public_ip_address must be false."
+  }
+
+  assert {
+    condition     = aws_instance.vm["dev"].metadata_options[0].http_tokens == "required"
+    error_message = "http_tokens must be required (IMDSv2 only)."
+  }
+}
+
+run "dev_dns_record" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_route53_record.vm["dev"].name == "dev.deploy-anywhere-vm.internal" &&
+      aws_route53_record.vm["dev"].type == "A" &&
+      aws_route53_record.vm["dev"].ttl == 30
+    )
+    error_message = "record must be dev.deploy-anywhere-vm.internal, type A, ttl 30."
+  }
+}
