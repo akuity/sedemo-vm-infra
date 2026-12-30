@@ -52,6 +52,15 @@ check "filter instance-state-name" "$(jq -c '.filters["instance-state-name"]' "$
 cfg() { python3 -c 'import configparser, sys; c = configparser.ConfigParser(); c.read(sys.argv[1]); print(c.get(sys.argv[2], sys.argv[3], fallback=""))' "$here/../aws.cfg" "$1" "$2"; }
 check "aws.cfg inventory" "$(cfg defaults inventory)" "inventory/aws_ec2.yml"
 check "aws.cfg enable_plugins" "$(cfg inventory enable_plugins)" "amazon.aws.aws_ec2"
+# Effective settings, as Ansible resolves them. Session Manager's shell runs as
+# its own user (ssm-user) and the SSM plugin ignores remote_user, so temp files
+# must not go under a home directory, and a remote_user would only mislead.
+ansible_config() { env -u ANSIBLE_REMOTE_TMP -u ANSIBLE_REMOTE_TEMP -u ANSIBLE_REMOTE_USER \
+  ANSIBLE_CONFIG="$here/../aws.cfg" ANSIBLE_DEPRECATION_WARNINGS=False ansible-config dump --format json "$@"; }
+ansible_config -t shell > "$tmp/shell.json"
+ansible_config > "$tmp/base.json"
+check "aws.cfg effective remote_tmp" "$(jq -r '.[] | .sh? // empty | .[] | select(.name == "remote_tmp").value' "$tmp/shell.json")" "/tmp"
+check "aws.cfg effective remote_user" "$(jq -c '.[] | select(.name == "DEFAULT_REMOTE_USER").value' "$tmp/base.json")" "null"
 check "aws-requirements.yml pin" "$(yq -o=json '.collections' "$here/../aws-requirements.yml" | jq -c '.')" '[{"name":"amazon.aws","version":"12.1.0"}]'
 
 [ "$fail" -eq 0 ] && echo "PASS"
