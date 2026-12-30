@@ -19,15 +19,15 @@ instances="$tmp/instances" # one line per VM: <short> <id> <state>
 app=ghcr.io/akuity/sedemo-monorepo-rollouts-app:50-blue
 ami="ami-0123456789abcdef0"
 
-# two: a copy of the repo parts under test whose two stage lists give prod two VMs.
+# two: a copy of the repo parts under test whose two stage lists give prod-east two VMs.
 # The loops over a stage's VMs are tested there, as no real stage has two.
 two="$tmp/two"
 mkdir -p "$two/scripts" "$two/terraform/aws-stage-vms"/tests "$two/ansible"
 cp "$root"/scripts/aws-*.sh "$two/scripts/"
-sed 's/ | prod) /) /; s/^  case .* in$/& prod) echo "prod-1 prod-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
+sed 's/ | prod-east / /; s/^  case .* in$/& prod-east) echo "prod-east-1 prod-east-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
 cp "$root"/terraform/aws-stage-vms/{*.tf,.terraform.lock.hcl} "$two/terraform/aws-stage-vms/"
-sed 's/prod = \["prod"\]/prod = ["prod-1", "prod-2"]/' "$root/terraform/aws-stage-vms/locals.tf" >"$two/terraform/aws-stage-vms/locals.tf"
-sed 's/vm_names == \["prod"\]/vm_names == ["prod-1", "prod-2"]/' "$root/terraform/aws-stage-vms/tests/stage.tftest.hcl" \
+sed 's/"prod-east" = \["prod-east"\]/"prod-east" = ["prod-east-1", "prod-east-2"]/' "$root/terraform/aws-stage-vms/locals.tf" >"$two/terraform/aws-stage-vms/locals.tf"
+sed 's/vm_names == \["prod-east"\]/vm_names == ["prod-east-1", "prod-east-2"]/' "$root/terraform/aws-stage-vms/tests/stage.tftest.hcl" \
   >"$two/terraform/aws-stage-vms/tests/stage.tftest.hcl"
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
@@ -188,65 +188,73 @@ tagged() { grep -Eq "^aws ec2 create-tags --resources $1 --tags Key=last-converg
 # A stage with two VMs, both running.
 repo="$two"
 platform 2
-running_prod() { printf '%s\n' "prod-1 i-prod-1 running" "prod-2 i-prod-2 running" >"$instances"; }
+running_prod() { printf '%s\n' "prod-east-1 i-prod-east-1 running" "prod-east-2 i-prod-east-2 running" >"$instances"; }
 running_prod
-run prod
-expect "prod converges ($(tail -n 1 "$tmp/out"))" test "$rc" -eq 0
+run prod-east
+expect "prod-east converges ($(tail -n 1 "$tmp/out"))" test "$rc" -eq 0
 expect "a: image exported for linux/arm64" grep -qx "crane export --platform linux/arm64 $app -" "$calls"
-expect "f: prod-1 applied and deployed, then prod-2" in_order \
-  '-target=aws_instance.vm["prod-1"]' '--limit deploy-anywhere-vm-prod-1,localhost' \
-  '-target=aws_instance.vm["prod-2"]' '--limit deploy-anywhere-vm-prod-2,localhost'
+expect "f: prod-east-1 applied and deployed, then prod-east-2" in_order \
+  '-target=aws_instance.vm["prod-east-1"]' '--limit deploy-anywhere-vm-prod-east-1,localhost' \
+  '-target=aws_instance.vm["prod-east-2"]' '--limit deploy-anywhere-vm-prod-east-2,localhost'
 expect "g: healthz_gate true on both VMs" test "$(grep -c '"healthz_gate":true' "$calls")" -eq 2
 expect "g: expected_count 2 on both VMs" test "$(grep -c '"expected_count":2' "$calls")" -eq 2
 expect "env_file passed" has '"env_file":"'"$tmp"'/plat/rollouts-demo.env"'
-expect "h: every prod instance tagged last-converged" tagged "i-prod-1 i-prod-2"
-expect "h: tag written after the last deploy" in_order '--limit deploy-anywhere-vm-prod-2,' 'create-tags'
+expect "h: every prod-east instance tagged last-converged" tagged "i-prod-east-1 i-prod-east-2"
+expect "h: tag written after the last deploy" in_order '--limit deploy-anywhere-vm-prod-east-2,' 'create-tags'
 expect "k: SSM Online checked between apply and playbook" ssm_before_playbook 2
 expect "k: polls again until Online" test "$(grep -c 'describe-instance-information' "$calls")" -eq 3
 expect "l: ANSIBLE_CONFIG is ansible/aws.cfg" test "$(grep -c '^ansible-playbook ANSIBLE_CONFIG=[^ ]*/ansible/aws\.cfg ' "$calls")" -eq 2
-expect "m: prod applies target instance and record" applies_paired 2
-expect "state key and variables" in_order '-backend-config=key=deploy-anywhere-vm/prod/terraform.tfstate' "-var stage=prod -var ami_id=$ami"
+expect "m: prod-east applies target instance and record" applies_paired 2
+expect "state key and variables" in_order '-backend-config=key=deploy-anywhere-vm/prod-east/terraform.tfstate' "-var stage=prod-east -var ami_id=$ami"
 expect_not "running VMs are not started" has 'start-instances'
-expect "summary records success" grep -qF '| prod-2 | ok (50-blue) |' "$tmp/summary.md"
+expect "summary records success" grep -qF '| prod-east-2 | ok (50-blue) |' "$tmp/summary.md"
 
-# prod, prod-1 deploy fails.
-run prod FAIL_ON=prod-1
-expect "f: prod-1 failure fails converge" test "$rc" -ne 0
-expect "f: prod-1 playbook did run" has '--limit deploy-anywhere-vm-prod-1,'
-expect_not "f: prod-2 not applied" has '["prod-2"]'
-expect_not "f: prod-2 not deployed" has '--limit deploy-anywhere-vm-prod-2'
+# prod-east, prod-east-1 deploy fails.
+run prod-east FAIL_ON=prod-east-1
+expect "f: prod-east-1 failure fails converge" test "$rc" -ne 0
+expect "f: prod-east-1 playbook did run" has '--limit deploy-anywhere-vm-prod-east-1,'
+expect_not "f: prod-east-2 not applied" has '["prod-east-2"]'
+expect_not "f: prod-east-2 not deployed" has '--limit deploy-anywhere-vm-prod-east-2'
 expect_not "i: no last-converged tag after a failure" has 'last-converged'
-expect "summary records failure" grep -qF '| prod-1 | deploy failed |' "$tmp/summary.md"
-run prod FAIL_ON=prod-2
-expect_not "i: no last-converged tag when only prod-2 fails" has 'last-converged'
+expect "summary records failure" grep -qF '| prod-east-1 | deploy failed |' "$tmp/summary.md"
+run prod-east FAIL_ON=prod-east-2
+expect_not "i: no last-converged tag when only prod-east-2 fails" has 'last-converged'
 
 # SSM never comes up.
-run prod SSM_NEVER=1
+run prod-east SSM_NEVER=1
 expect "k: SSM never Online fails converge" test "$rc" -ne 0
 expect_not "k: no playbook without SSM" has 'ansible-playbook'
 
-# prod, no VM exists, then only prod-2 missing.
+# prod-east, no VM exists, then only prod-east-2 missing.
 : >"$instances"
-run prod
-expect "prod from nothing converges" test "$rc" -eq 0
-expect "m: prod create targets instance and record" applies_paired 3
-expect "missing VMs created in one apply first" grep -qF '["prod-1"] -target=aws_instance.vm["prod-2"]' <(grep -m1 ' apply ' "$calls")
-echo "prod-1 i-prod-1 running" >"$instances"
-run prod
-expect "only the missing VM is created first" in_order '["prod-2"]' '["prod-1"]'
+run prod-east
+expect "prod-east from nothing converges" test "$rc" -eq 0
+expect "m: prod-east create targets instance and record" applies_paired 3
+expect "missing VMs created in one apply first" grep -qF '["prod-east-1"] -target=aws_instance.vm["prod-east-2"]' <(grep -m1 ' apply ' "$calls")
+echo "prod-east-1 i-prod-east-1 running" >"$instances"
+run prod-east
+expect "only the missing VM is created first" in_order '["prod-east-2"]' '["prod-east-1"]'
 
-# prod as it is: one VM named prod.
+# prod-east as it is: one VM named prod-east.
 repo="$root"
 platform 1
-echo "prod i-prod running" >"$instances"
-run prod
-expect "prod: its one VM is applied, deployed and tagged" in_order \
-  '-target=aws_instance.vm["prod"]' '--limit deploy-anywhere-vm-prod,localhost' 'create-tags --resources i-prod --tags'
-expect "prod: healthz gate on, one VM expected" has '"expected_count":1,"healthz_gate":true'
-expect "prod: converge succeeds" test "$rc" -eq 0
+echo "prod-east i-prod-east running" >"$instances"
+run prod-east
+expect "prod-east: its one VM is applied, deployed and tagged" in_order \
+  '-target=aws_instance.vm["prod-east"] -target=aws_route53_record.vm["prod-east"]' '--limit deploy-anywhere-vm-prod-east,localhost' 'create-tags --resources i-prod-east --tags'
+expect "prod-east: healthz gate on, one VM expected" has '"expected_count":1,"healthz_gate":true'
+expect "prod-east: looked up by its stage and Name tags" has \
+  'Name=tag:stage,Values=prod-east Name=instance-state-name,Values=pending,running Name=tag:Name,Values=deploy-anywhere-vm-prod-east '
+expect "prod-east: converge succeeds" test "$rc" -eq 0
 platform 2
-run prod
-expect "prod: vm_count 2 exits 1, no tofu or aws call" rejected
+run prod-east
+expect "prod-east: vm_count 2 exits 1, no tofu or aws call" rejected
+platform 1
+echo "prod-west i-prod-west running" >"$instances"
+run prod-west
+expect "prod-west: its one VM is applied, deployed and tagged" in_order \
+  '-target=aws_instance.vm["prod-west"]' '--limit deploy-anywhere-vm-prod-west,localhost' 'create-tags --resources i-prod-west --tags'
+expect "prod-west: healthz gate on, one VM expected" has '"expected_count":1,"healthz_gate":true'
 
 # dev, one VM: running, missing, stopped, stopping.
 platform 1
@@ -282,38 +290,38 @@ rm "$tmp/plat/rollouts-demo.env"
 run dev
 expect "missing rollouts-demo.env exits 1, no tofu or aws call" rejected
 platform 1
-for stage in sit prod-1 bogus; do
+for stage in sit uat prod prod-approval prod-east-1 bogus; do
   run "$stage"
   expect "${stage} is refused with the usage text, no call at all" test "$rc" -eq 2 -a ! -s "$calls" -a \
-    "$(grep -c '^usage: .*<dev|qa|uat|prod> ' "$tmp/out")" -eq 1
+    "$(grep -c '^usage: .*<dev|qa|prod-east|prod-west> ' "$tmp/out")" -eq 1
 done
 
-# The stage lists agree, here and in the copy with two prod VMs.
-# lists_are <repo> <prod's VMs>: both lists hold exactly this, dev, qa and uat.
+# The stage lists agree, here and in the copy with two prod-east VMs.
+# lists_are <repo> <prod-east's VMs>: both lists hold exactly this, dev, qa and prod-west.
 lists_are() {
   local json stage want
   json="$(hcl2json "$1/terraform/aws-stage-vms/locals.tf" | jq -c '.locals[] | select(.vms).vms')"
-  [ "$(jq -r 'keys | join(" ")' <<<"$json")" = "dev prod qa uat" ] || return 1
-  for stage in dev qa uat prod; do
+  [ "$(jq -r 'keys | join(" ")' <<<"$json")" = "dev prod-east prod-west qa" ] || return 1
+  for stage in dev qa prod-east prod-west; do
     want="$stage"
-    [ "$stage" != prod ] || want="$2"
+    [ "$stage" != prod-east ] || want="$2"
     [ "$(jq -r --arg s "$stage" '.[$s] | join(" ")' <<<"$json")" = "$want" ] || return 1
     [ "$(vms_of "$1" "$stage")" = "$want" ] || return 1
   done
 }
 vms_of() { bash -c '. "$1/scripts/aws-lib.sh" && vms_for_stage "$2"' _ "$1" "$2"; }
-expect "j: locals.tf and vms_for_stage: dev, qa, uat, prod, one VM each" lists_are "$root" prod
-expect "j: two-VM copy: both lists give prod-1, prod-2" lists_are "$two" "prod-1 prod-2"
-for stage in sit prod-1; do
+expect "j: locals.tf and vms_for_stage: dev, qa, prod-east, prod-west, one VM each" lists_are "$root" prod-east
+expect "j: two-VM copy: both lists give prod-east-1, prod-east-2" lists_are "$two" "prod-east-1 prod-east-2"
+for stage in sit uat prod prod-approval prod-east-1; do
   expect_not "j: vms_for_stage refuses ${stage}" vms_of "$root" "$stage"
 done
 
-# The OpenTofu tests hold with two prod VMs: names in order, different subnets.
+# The OpenTofu tests hold with two prod-east VMs: names in order, different subnets.
 mkdir "$two/terraform/aws-stage-vms/.terraform"
 ln -s "$root/terraform/aws-stage-vms/.terraform/providers" "$two/terraform/aws-stage-vms/.terraform/providers"
 tofu -chdir="$two/terraform/aws-stage-vms" test -no-color >"$tmp/out" 2>&1 || cat "$tmp/out"
 expect "two-VM copy: tofu test passes" grep -Eq '^Success! [1-9][0-9]* passed, 0 failed\.$' "$tmp/out"
-expect "two-VM copy: two VMs in different subnets" grep -q 'run "prod_vms_named_and_in_different_subnets"... pass' "$tmp/out"
+expect "two-VM copy: two VMs in different subnets" grep -q 'run "prod_east_vms_named_and_in_different_subnets"... pass' "$tmp/out"
 
 [ "$fail" -eq 0 ] && echo "PASS"
 exit "$fail"

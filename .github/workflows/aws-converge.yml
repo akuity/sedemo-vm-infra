@@ -9,7 +9,7 @@ on:
         description: Stage to converge
         type: choice
         required: true
-        options: [dev, qa, uat, prod]
+        options: [dev, qa, prod-east, prod-west]
       platform_ref:
         description: Commit SHA on sedemo-platform branch rendered/deploy-anywhere-vm/<stage>
         type: string

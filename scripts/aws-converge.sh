@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Converge one stage on EC2: OpenTofu (VM lifecycle) then Ansible over SSM (app
-# deploy), one VM at a time so prod is replaced and redeployed VM by VM.
+# deploy), one VM at a time so a stage is replaced and redeployed VM by VM.
 #
 # Usage: scripts/aws-converge.sh <stage> <platform_dir>
 #
@@ -22,7 +22,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "${root}/scripts/aws-lib.sh"
 
 usage() {
-  echo "usage: $0 <dev|qa|uat|prod> <platform_dir>" >&2
+  echo "usage: $0 <dev|qa|prod-east|prod-west> <platform_dir>" >&2
   exit 2
 }
 
@@ -58,7 +58,7 @@ if [ "$vm_count" != "${#vms[@]}" ]; then
   exit 1
 fi
 healthz_gate=false
-[ "$stage" != "prod" ] || healthz_gate=true
+case "$stage" in prod-east | prod-west) healthz_gate=true ;; esac
 
 # --- job summary (written on success and failure) -----------------------------
 results=("image=extracting ${artifact}")

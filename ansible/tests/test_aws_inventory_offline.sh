@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline check of the AWS Ansible config: inventory/aws_ec2.yml's keyed_groups
-# and compose against a canned instance (RFC 5737 documentation address only),
+# and compose against a canned instances (RFC 5737 documentation addresses only),
 # its filters, aws.cfg and aws-requirements.yml. Makes no AWS call.
 # Requires yq (mikefarah), jq and python3.
 set -euo pipefail
@@ -20,6 +20,10 @@ all:
       tags: {stage: dev, demo: deploy-anywhere-vm, Name: deploy-anywhere-vm-dev}
       private_ip_address: 192.0.2.10
       instance_id: i-0123456789abcdef0
+    deploy-anywhere-vm-prod-east:
+      tags: {stage: prod-east, demo: deploy-anywhere-vm, Name: deploy-anywhere-vm-prod-east}
+      private_ip_address: 192.0.2.11
+      instance_id: i-0123456789abcdef1
 YAML
 
 # Same keyed_groups/compose as the EC2 inventory, via the constructed plugin.
@@ -36,6 +40,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAIL: $1 (got '$2',
 hostvar() { jq -r --arg v "$1" '._meta.hostvars["deploy-anywhere-vm-dev"][$v] // ""' "$tmp/inv.json"; }
 
 check "group tag_stage_dev" "$(jq -c '.tag_stage_dev.hosts' "$tmp/inv.json")" '["deploy-anywhere-vm-dev"]'
+check "stage=prod-east is group tag_stage_prod_east" "$(jq -c '.tag_stage_prod_east.hosts' "$tmp/inv.json")" '["deploy-anywhere-vm-prod-east"]'
 check "ansible_host" "$(hostvar ansible_host)" "192.0.2.10"
 check "ansible_aws_ssm_instance_id" "$(hostvar ansible_aws_ssm_instance_id)" "i-0123456789abcdef0"
 check "ansible_connection" "$(hostvar ansible_connection)" "amazon.aws.aws_ssm"

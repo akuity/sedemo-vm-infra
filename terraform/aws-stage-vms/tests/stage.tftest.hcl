@@ -1,6 +1,6 @@
 # Plan-only tests with a mocked provider: no AWS call, no credentials, no state.
 # scripts/test_aws_converge_stub.sh runs this file again on a temporary copy with
-# two prod VMs, where it rewrites the expected prod list below.
+# two prod-east VMs, where it rewrites the expected prod-east list below.
 mock_provider "aws" {}
 
 override_data {
@@ -35,6 +35,36 @@ run "rejects_removed_stage_sit" {
   expect_failures = [var.stage]
 }
 
+run "rejects_removed_stage_uat" {
+  command = plan
+
+  variables {
+    stage = "uat"
+  }
+
+  expect_failures = [var.stage]
+}
+
+run "rejects_removed_stage_prod" {
+  command = plan
+
+  variables {
+    stage = "prod"
+  }
+
+  expect_failures = [var.stage]
+}
+
+run "rejects_prod_approval" {
+  command = plan
+
+  variables {
+    stage = "prod-approval"
+  }
+
+  expect_failures = [var.stage]
+}
+
 run "rejects_malformed_ami_id" {
   command = plan
 
@@ -58,34 +88,34 @@ run "qa_has_one_vm" {
   }
 }
 
-run "uat_has_one_vm" {
+run "prod_west_has_one_vm" {
   command = plan
 
   variables {
-    stage = "uat"
+    stage = "prod-west"
   }
 
   assert {
-    condition     = output.vm_names == ["uat"]
-    error_message = "vm_names must be uat."
+    condition     = output.vm_names == ["prod-west"]
+    error_message = "vm_names must be prod-west."
   }
 }
 
-run "prod_vms_named_and_in_different_subnets" {
+run "prod_east_vms_named_and_in_different_subnets" {
   command = plan
 
   variables {
-    stage = "prod"
+    stage = "prod-east"
   }
 
   assert {
-    condition     = output.vm_names == ["prod"]
-    error_message = "vm_names must be the expected prod VMs in rollout order."
+    condition     = output.vm_names == ["prod-east"]
+    error_message = "vm_names must be the expected prod-east VMs in rollout order."
   }
 
   assert {
     condition     = length(distinct([for vm in aws_instance.vm : vm.subnet_id])) == length(output.vm_names)
-    error_message = "subnet_id: the prod VMs must be in different subnets."
+    error_message = "subnet_id: the prod-east VMs must be in different subnets."
   }
 
   assert {
@@ -93,7 +123,7 @@ run "prod_vms_named_and_in_different_subnets" {
       aws_instance.vm[name].tags["Name"] == "deploy-anywhere-vm-${name}" &&
       aws_route53_record.vm[name].name == "${name}.deploy-anywhere-vm.internal"
     ])
-    error_message = "each prod VM's Name tag and record must carry its short name."
+    error_message = "each prod-east VM's Name tag and record must carry its short name."
   }
 }
 

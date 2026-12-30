@@ -44,7 +44,7 @@ data "aws_route53_zone" "private" {
 }
 
 # A changed ami_id (a base-image promotion) replaces every VM in the stage. The
-# converge script applies with -target one VM at a time, so prod rolls VM by VM.
+# converge script applies with -target one VM at a time, so a stage rolls VM by VM.
 resource "aws_instance" "vm" {
   for_each = local.stage_vms
 

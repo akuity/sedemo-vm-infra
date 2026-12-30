@@ -5,14 +5,15 @@
 # with `crane export` into artifact_dir before running this playbook.
 #
 # Extra vars:
-#   stage           dev | qa | sit | uat | prod
+#   stage           dev | qa | prod-east | prod-west (vm-demo also: sit | uat | prod)
 #   artifact        image reference, e.g. ghcr.io/akuity/sedemo-monorepo-rollouts-app:50-blue (for messages)
 #   app_version     image tag; GET /env must report it as .semver after the restart
 #   env_file        path to the rendered rollouts-demo.env (copied verbatim)
 #   expected_count  number of VMs the stage must have
 #   artifact_dir    unpacked image (default: <playbook_dir>/artifact)
-#   healthz_gate    true only for prod: also require 10 consecutive GET /color 200,
-#                   so a bad config halts the rolling deploy after the first VM
+#   healthz_gate    true only for prod-east and prod-west (vm-demo: prod): also require 10
+#                   consecutive GET /color 200, so a bad config halts the rolling
+#                   deploy after the first VM
 #
 # When limiting to one VM, keep localhost in the limit: --limit 'vm-dev,localhost'.
 # The count check always uses the whole stage group, not the limited hosts.
@@ -22,14 +23,15 @@
   connection: local
   gather_facts: false
   vars:
-    stage_group: "tag_stage_{{ stage }}"
+    # Inventory plugins replace the hyphen: tag stage=prod-east is group tag_stage_prod_east.
+    stage_group: "tag_stage_{{ stage | replace('-', '_') }}"
     stage_hosts: "{{ groups[stage_group] | default([]) }}"
     image_dir: "{{ artifact_dir | default(playbook_dir ~ '/artifact') }}"
   tasks:
     - name: Validate extra vars
       ansible.builtin.assert:
         that:
-          - stage in ['dev', 'qa', 'sit', 'uat', 'prod']
+          - stage in ['dev', 'qa', 'sit', 'uat', 'prod', 'prod-east', 'prod-west']
           - artifact | default('') | length > 0
           - app_version | default('') | string | length > 0
           - env_file is defined and env_file is file
@@ -80,7 +82,7 @@
         quiet: true
 
 - name: Deploy rollouts-demo
-  hosts: "tag_stage_{{ stage | default('none') }}"
+  hosts: "tag_stage_{{ stage | default('none') | replace('-', '_') }}"
   serial: 1
   any_errors_fatal: true
   become: true

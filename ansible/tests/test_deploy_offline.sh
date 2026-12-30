@@ -22,6 +22,15 @@ tag_stage_dev:
 tag_stage_qa:
   hosts:
     vm-qa: {}
+# Inventory plugins turn the hyphen of stage=prod-east into an underscore.
+tag_stage_prod_east:
+  hosts:
+    vm-prod-east:
+      ansible_host: 192.0.2.11
+tag_stage_prod_west:
+  hosts:
+    vm-prod-west:
+      ansible_host: 192.0.2.12
 YAML
 printf 'COLOR=blue\nSEMVER=50-blue\nSTAGE=dev\nNAMESPACE=vm-dev\n' >"$tmp/rollouts-demo.env"
 mkdir -p "$tmp/art-ok" "$tmp/art-nobin"
@@ -52,6 +61,10 @@ expect_fail "missing binary" "rollouts-demo binary" dev 1 "$tmp/rollouts-demo.en
 # Controller play passes; the deploy play reaches the (unreachable) VM and times out.
 expect_fail "controller play passes" "Failed to connect to the host via ssh" dev 1 "$tmp/rollouts-demo.env" "$tmp/art-ok"
 if grep -q 'Deploy rollouts-demo' "$tmp/out"; then echo "ok: deploy play started"; else echo "FAIL: deploy play not reached"; fail=1; fi
+for stage in prod-east prod-west; do
+  expect_fail "${stage}: controller play passes" "Failed to connect to the host via ssh" "$stage" 1 "$tmp/rollouts-demo.env" "$tmp/art-ok"
+  if grep -Eq "^vm-${stage} .* failed=1 " "$tmp/out"; then echo "ok: ${stage}: deploy play selects its host"; else echo "FAIL: ${stage}: deploy play selects no host"; fail=1; fi
+done
 
 [ "$fail" -eq 0 ] && echo "PASS"
 exit "$fail"
