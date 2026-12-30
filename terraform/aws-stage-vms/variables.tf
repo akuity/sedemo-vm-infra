@@ -3,8 +3,8 @@ variable "stage" {
   type        = string
 
   validation {
-    condition     = contains(["dev", "qa", "sit", "uat", "prod"], var.stage)
-    error_message = "stage must be one of: dev, qa, sit, uat, prod."
+    condition     = contains(["dev", "qa", "uat", "prod"], var.stage)
+    error_message = "stage must be one of: dev, qa, uat, prod."
   }
 }
 

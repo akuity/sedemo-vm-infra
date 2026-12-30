@@ -22,7 +22,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "${root}/scripts/aws-lib.sh"
 
 usage() {
-  echo "usage: $0 <dev|qa|sit|uat|prod> <platform_dir>" >&2
+  echo "usage: $0 <dev|qa|uat|prod> <platform_dir>" >&2
   exit 2
 }
 

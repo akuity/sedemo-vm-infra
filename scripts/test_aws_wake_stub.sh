@@ -10,8 +10,16 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home"
 calls="$tmp/calls"
+repo="$root" # whose scripts wake uses: $root or $two
 instances="$tmp/instances" # one line per VM: <short> <id> <state>
 stubs=(aws ansible sleep tofu crane ansible-playbook gh git curl wget terraform packer ssh session-manager-plugin)
+
+# two: a copy of the repo parts under test whose two stage lists give prod two VMs.
+# The loops over a stage's VMs are tested there, as no real stage has two.
+two="$tmp/two"
+mkdir -p "$two/scripts" "$two/terraform/aws-stage-vms" "$two/ansible"
+cp "$root"/scripts/aws-*.sh "$two/scripts/"
+sed 's/ | prod) /) /; s/^  case .* in$/& prod) echo "prod-1 prod-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
 for v in $(compgen -e AWS_ || true); do unset "$v"; done
@@ -104,7 +112,7 @@ wake() {
   env PATH="$path" HOME="$tmp/home" STAGE="${1:-}" CALLS="$calls" INSTANCES="$instances" \
     SSM_WAIT_TRIES=3 SSM_WAIT_DELAY=0 HEALTH_WAIT_SECONDS=1 HEALTH_WAIT_DELAY=1 \
     GITHUB_STEP_SUMMARY="$tmp/summary.md" ${vars[@]+"${vars[@]}"} \
-    "$root/scripts/aws-wake.sh" "$@" >"$tmp/out" 2>&1 || rc=$?
+    "$repo/scripts/aws-wake.sh" "$@" >"$tmp/out" 2>&1 || rc=$?
 }
 has() { grep -qF -- "$1" "$calls"; }
 says() { grep -qxF -- "$1" "$tmp/out"; }
@@ -160,6 +168,8 @@ expect "w4: and in the job summary" grep -qxF "$nothing" "$tmp/summary.md"
 expect "w4: only looked, no other call" only_reads
 w7 w4
 
+repo="$two"
+expect "two-VM copy: prod is prod-1, prod-2" test "$(bash -c '. "$1" && vms_for_stage prod' _ "$two/scripts/aws-lib.sh")" = "prod-1 prod-2"
 echo "prod-1 i-prod-1 stopped" >"$instances"
 wake -- prod
 expect "w5: prod-2 missing: prod-1 started and checked" in_order 'start-instances --instance-ids i-prod-1' "$(uri prod-1)"
@@ -167,6 +177,7 @@ expect "w5: exits 1" test "$rc" -eq 1
 expect "w5: names prod-2" says "prod-2 is missing: promote prod again"
 expect_not "w5: no tag" has create-tags
 w7 w5
+repo="$root"
 
 echo "dev i-dev stopped" >"$instances"
 wake FAIL_ON=dev -- dev
@@ -175,7 +186,8 @@ expect "w6: exits 1" test "$rc" -eq 1
 expect_not "w6: no tag" has create-tags
 w7 w6
 
-# --- both prod VMs, retries and failed lookups --------------------------------
+# --- a stage with two VMs, then retries and failed lookups --------------------
+repo="$two"
 prod() { printf '%s\n' "prod-1 i-prod-1 $1" "prod-2 i-prod-2 $2" >"$instances"; }
 prod stopped stopping
 wake -- prod
@@ -186,6 +198,11 @@ prod running running
 wake FAIL_ON=prod-1 -- prod
 expect "prod: an unhealthy prod-1 does not hide prod-2" has "$(uri prod-2)"
 expect "prod: and still exits 1 without a tag" test "$rc $(grep -c create-tags "$calls" || true)" = "1 0"
+repo="$root"
+echo "prod i-prod stopped" >"$instances"
+wake -- prod
+expect "prod: its one VM is started, checked and tagged" in_order 'start-instances --instance-ids i-prod' "$(uri prod)" 'create-tags'
+expect "prod: exits 0" test "$rc" -eq 0
 echo "dev i-dev running" >"$instances"
 wake FAIL_ONCE=dev HEALTH_WAIT_SECONDS=60 -- dev
 expect "health check is retried" test "$rc $(grep -c '^ansible ' "$calls")" = "0 2"
@@ -205,6 +222,8 @@ wake --
 expect "w8: no argument is a usage error, no call" usage_error
 wake -- prd
 expect "w8: an unknown stage is a usage error, no call" usage_error
+wake -- sit
+expect "w8: sit is a usage error, no call" usage_error
 
 [ "$fail" -eq 0 ] && echo "PASS"
 exit "$fail"

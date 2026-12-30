@@ -11,7 +11,15 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home"
 calls="$tmp/calls"
+repo="$root" # whose scripts run uses: $root or $two
 stubs=(tofu aws sleep gh curl wget terraform packer kubectl kargo ssh session-manager-plugin)
+
+# two: a copy of the repo parts under test whose two stage lists give prod two VMs.
+# The loops over a stage's VMs are tested there, as no real stage has two.
+two="$tmp/two"
+mkdir -p "$two/scripts" "$two/terraform/aws-stage-vms"
+cp "$root"/scripts/aws-*.sh "$two/scripts/"
+sed 's/ | prod) /) /; s/^  case .* in$/& prod) echo "prod-1 prod-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
 for v in $(compgen -e AWS_ || true); do unset "$v"; done
@@ -111,7 +119,7 @@ run() {
   : >"$calls"
   rc=0
   env ${vars[@]+"${vars[@]}"} PATH="$path" HOME="$tmp/home" CALLS="$calls" STUB_DIR="$tmp" \
-    "$root/scripts/$script" ${args[@]+"${args[@]}"} >"$tmp/out" 2>&1 || rc=$?
+    "$repo/scripts/$script" ${args[@]+"${args[@]}"} >"$tmp/out" 2>&1 || rc=$?
 }
 has() { grep -qF -- "$1" "$calls"; }
 says() { grep -qF -- "$1" "$tmp/out"; }
@@ -171,11 +179,14 @@ run aws-sleep.sh dev
 expect "e: no running VMs: exits 0" test "$rc" -eq 0
 expect "e: and says so" says "no running VMs"
 expect_not "e: and stops nothing" has stop-instances
+repo="$two"
+expect "two-VM copy: prod is prod-1, prod-2" test "$(bash -c '. "$1" && vms_for_stage prod' _ "$two/scripts/aws-lib.sh")" = "prod-1 prod-2"
 world ".Instances += [vm(\"prod-1\"; \"prod\"; \"running\"; \"$(ago 2000)\"), vm(\"prod-2\"; \"prod\"; \"running\"; \"$(ago 100)\")]"
 run aws-sleep.sh prod
 expect "f: prod: both instances in one stop-instances call" stops "i-prod-1 i-prod-2"
 expect "f: prod: the newest tag counts" slept 790 810
 
+repo="$root"
 run aws-sleep.sh prod FAIL="Name=instance-state-name"
 expect_not "sleep: a failed instance lookup fails" test "$rc" -eq 0
 expect_not "sleep: a failed instance lookup is not 'no running VMs'" says "no running VMs"
@@ -184,6 +195,8 @@ expect_not "sleep: a failed tag lookup fails" test "$rc" -eq 0
 expect_not "sleep: a failed tag lookup stops nothing" has stop-instances
 run aws-sleep.sh prd
 expect "sleep: unknown stage exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
+run aws-sleep.sh sit
+expect "sleep: sit exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
 
 # --- sleep, scheduled: only after the awake limit -----------------------------
 # launched <seconds ago> [suffix]: a LaunchTime as the AWS CLI prints it.
@@ -235,6 +248,7 @@ expect "k: a tag in the future is ignored: the launch counts" stays_up 10690 107
 one_vm "" "$(launched -5000)"
 scheduled dev
 expect "k: a launch in the future counts as now" stays_up 10800 10800
+repo="$two"
 prod_vms "$(ago 20000)" "$(launched 20000)" "$(ago 100)" "$(launched 20000)"
 scheduled prod
 expect "k: prod: the newest tag counts for both" stays_up 10690 10700
@@ -244,6 +258,7 @@ expect "k: prod: the newest launch counts for both" stays_up 10690 10700
 prod_vms "$(ago 20000)" "$(launched 20000)" "$(ago 11000)" "$(launched 20000)"
 scheduled prod
 expect "k: prod: both over the limit: one stop-instances call" stops_at_once "i-prod-1 i-prod-2"
+repo="$root"
 scheduled prod FAIL="Name=instance-state-name"
 expect_not "k: a failed instance lookup fails" test "$rc" -eq 0
 scheduled prod FAIL="--instance-ids"
@@ -284,6 +299,8 @@ run aws-destroy.sh dev FAIL=" destroy "
 expect_not "destroy: a failed destroy fails" test "$rc" -eq 0
 run aws-destroy.sh
 expect "destroy: no stage exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
+run aws-destroy.sh sit
+expect "destroy: sit exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
 
 # --- delete-amis --------------------------------------------------------------
 world '.Images += [

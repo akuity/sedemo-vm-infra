@@ -21,7 +21,7 @@ set -euo pipefail
 
 stage="${1:-}"
 if [ $# -ne 1 ] || ! vms_for_stage "$stage" >/dev/null; then
-  echo "usage: $0 <dev|qa|sit|uat|prod>" >&2
+  echo "usage: $0 <dev|qa|uat|prod>" >&2
   exit 2
 fi
 grace="${SLEEP_GRACE_SECONDS:-900}"

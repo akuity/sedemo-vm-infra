@@ -68,9 +68,9 @@ expect "w: wake is one job and its last step is aws-wake.sh with the stage" is a
 
 # --- d: fan-out ---------------------------------------------------------------
 for f in aws-sleep aws-wake aws-destroy; do
-  expect "d: ${f}: one matrix, all five stages, fail-fast false" is "$f" \
+  expect "d: ${f}: one matrix, all four stages, fail-fast false" is "$f" \
     '[.jobs[] | select(.strategy != null).strategy] | length == 1 and
-      all(.matrix == {"stage": ["dev","qa","sit","uat","prod"]} and ."fail-fast" == false)'
+      all(.matrix == {"stage": ["dev","qa","uat","prod"]} and ."fail-fast" == false)'
 done
 
 # --- e: the ref step refuses everything but a commit of the rendered branch ---
@@ -203,7 +203,7 @@ expect "g: then AMIs when asked, then the empty check" is aws-destroy \
 expect "h: aws-converge takes exactly stage and platform_ref, required, no default" is aws-converge \
   '(.on | keys) == ["workflow_dispatch"] and (.on.workflow_dispatch.inputs | keys) == ["platform_ref","stage"]
     and .on.workflow_dispatch.inputs.platform_ref.required == true and (.on.workflow_dispatch.inputs.platform_ref | has("default") | not)
-    and (.on.workflow_dispatch.inputs.stage | .required == true and .type == "choice" and .options == ["dev","qa","sit","uat","prod"])'
+    and (.on.workflow_dispatch.inputs.stage | .required == true and .type == "choice" and .options == ["dev","qa","uat","prod"])'
 expect "h: aws-converge passes both on, in one job" is aws-converge \
   '[.jobs[]] | length == 1 and (.[0] | .uses == "./.github/workflows/aws-converge-stage.yml"
     and .with == {"stage": "${{ inputs.stage }}", "platform_ref": "${{ inputs.platform_ref }}"})'

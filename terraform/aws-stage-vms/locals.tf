@@ -4,9 +4,8 @@ locals {
   vms = {
     dev  = ["dev"]
     qa   = ["qa"]
-    sit  = ["sit"]
     uat  = ["uat"]
-    prod = ["prod-1", "prod-2"]
+    prod = ["prod"]
   }
 
   # Short name to position; the position picks the subnet.
