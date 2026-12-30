@@ -2,7 +2,10 @@
 # Offline test of aws-converge.sh and aws-lib.sh. tofu, aws, crane, file and
 # ansible-playbook are stubs that log every call; the aws stub keeps a small
 # table of instances, so the order of start, wait and apply matters.
-# Requires hcl2json, jq and yq. Assertion letters follow the story.
+# Only the last check runs the real tofu: plan-only tests with a mocked provider.
+# It needs the provider on disk; once per checkout, run
+#   tofu -chdir=terraform/aws-stage-vms init -backend=false
+# Requires hcl2json, jq, yq and tofu. Assertion letters follow the story.
 # shellcheck disable=SC2329 # helpers are invoked through expect
 set -euo pipefail
 
@@ -11,9 +14,21 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp" "$root/ansible/artifact"' EXIT
 mkdir -p "$tmp/bin" "$tmp/plat" "$tmp/img" "$tmp/home"
 calls="$tmp/calls"
+repo="$root" # whose scripts run uses: $root or $two
 instances="$tmp/instances" # one line per VM: <short> <id> <state>
 app=ghcr.io/akuity/sedemo-monorepo-rollouts-app:50-blue
 ami="ami-0123456789abcdef0"
+
+# two: a copy of the repo parts under test whose two stage lists give prod two VMs.
+# The loops over a stage's VMs are tested there, as no real stage has two.
+two="$tmp/two"
+mkdir -p "$two/scripts" "$two/terraform/aws-stage-vms"/tests "$two/ansible"
+cp "$root"/scripts/aws-*.sh "$two/scripts/"
+sed 's/ | prod) /) /; s/^  case .* in$/& prod) echo "prod-1 prod-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
+cp "$root"/terraform/aws-stage-vms/{*.tf,.terraform.lock.hcl} "$two/terraform/aws-stage-vms/"
+sed 's/prod = \["prod"\]/prod = ["prod-1", "prod-2"]/' "$root/terraform/aws-stage-vms/locals.tf" >"$two/terraform/aws-stage-vms/locals.tf"
+sed 's/vm_names == \["prod"\]/vm_names == ["prod-1", "prod-2"]/' "$root/terraform/aws-stage-vms/tests/stage.tftest.hcl" \
+  >"$two/terraform/aws-stage-vms/tests/stage.tftest.hcl"
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
 for v in $(compgen -e AWS_ || true); do unset "$v"; done
@@ -122,7 +137,7 @@ run() {
   rc=0
   env "$@" PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" STAGE="$stage" CALLS="$calls" INSTANCES="$instances" \
     STUB_DIR="$tmp" SSM_WAIT_TRIES=3 SSM_WAIT_DELAY=0 GITHUB_STEP_SUMMARY="$tmp/summary.md" \
-    "$root/scripts/aws-converge.sh" "$stage" "$tmp/plat" >"$tmp/out" 2>&1 || rc=$?
+    "$repo/scripts/aws-converge.sh" "$stage" "$tmp/plat" >"$tmp/out" 2>&1 || rc=$?
 }
 has() { grep -qF -- "$1" "$calls"; }
 # Line number of the first call containing the text; empty when there is none.
@@ -170,7 +185,8 @@ ssm_before_playbook() {
 }
 tagged() { grep -Eq "^aws ec2 create-tags --resources $1 --tags Key=last-converged,Value=[0-9]+\$" "$calls"; }
 
-# prod, both VMs running.
+# A stage with two VMs, both running.
+repo="$two"
 platform 2
 running_prod() { printf '%s\n' "prod-1 i-prod-1 running" "prod-2 i-prod-2 running" >"$instances"; }
 running_prod
@@ -219,6 +235,19 @@ echo "prod-1 i-prod-1 running" >"$instances"
 run prod
 expect "only the missing VM is created first" in_order '["prod-2"]' '["prod-1"]'
 
+# prod as it is: one VM named prod.
+repo="$root"
+platform 1
+echo "prod i-prod running" >"$instances"
+run prod
+expect "prod: its one VM is applied, deployed and tagged" in_order \
+  '-target=aws_instance.vm["prod"]' '--limit deploy-anywhere-vm-prod,localhost' 'create-tags --resources i-prod --tags'
+expect "prod: healthz gate on, one VM expected" has '"expected_count":1,"healthz_gate":true'
+expect "prod: converge succeeds" test "$rc" -eq 0
+platform 2
+run prod
+expect "prod: vm_count 2 exits 1, no tofu or aws call" rejected
+
 # dev, one VM: running, missing, stopped, stopping.
 platform 1
 echo "dev i-dev running" >"$instances"
@@ -252,15 +281,39 @@ platform 1
 rm "$tmp/plat/rollouts-demo.env"
 run dev
 expect "missing rollouts-demo.env exits 1, no tofu or aws call" rejected
-
-# The stage lists agree.
-locals_json="$(hcl2json "$root/terraform/aws-stage-vms/locals.tf")"
-list() { bash -c '. "$1" && vms_for_stage "$2"' _ "$root/scripts/aws-lib.sh" "$1" 2>/dev/null || true; }
-for stage in dev qa sit uat prod; do
-  want="$(jq -r --arg s "$stage" '[.locals[] | select(.vms) | .vms[$s][]] | join(" ")' <<<"$locals_json")"
-  expect "j: ${stage} list equals locals.tf (${want})" test -n "$want" -a "$(list "$stage")" = "$want"
+platform 1
+for stage in sit prod-1 bogus; do
+  run "$stage"
+  expect "${stage} is refused with the usage text, no call at all" test "$rc" -eq 2 -a ! -s "$calls" -a \
+    "$(grep -c '^usage: .*<dev|qa|uat|prod> ' "$tmp/out")" -eq 1
 done
-expect "j: locals.tf has no other stage" test "$(jq -r '[.locals[] | select(.vms) | .vms | keys[]] | sort | join(" ")' <<<"$locals_json")" = "dev prod qa sit uat"
+
+# The stage lists agree, here and in the copy with two prod VMs.
+# lists_are <repo> <prod's VMs>: both lists hold exactly this, dev, qa and uat.
+lists_are() {
+  local json stage want
+  json="$(hcl2json "$1/terraform/aws-stage-vms/locals.tf" | jq -c '.locals[] | select(.vms).vms')"
+  [ "$(jq -r 'keys | join(" ")' <<<"$json")" = "dev prod qa uat" ] || return 1
+  for stage in dev qa uat prod; do
+    want="$stage"
+    [ "$stage" != prod ] || want="$2"
+    [ "$(jq -r --arg s "$stage" '.[$s] | join(" ")' <<<"$json")" = "$want" ] || return 1
+    [ "$(vms_of "$1" "$stage")" = "$want" ] || return 1
+  done
+}
+vms_of() { bash -c '. "$1/scripts/aws-lib.sh" && vms_for_stage "$2"' _ "$1" "$2"; }
+expect "j: locals.tf and vms_for_stage: dev, qa, uat, prod, one VM each" lists_are "$root" prod
+expect "j: two-VM copy: both lists give prod-1, prod-2" lists_are "$two" "prod-1 prod-2"
+for stage in sit prod-1; do
+  expect_not "j: vms_for_stage refuses ${stage}" vms_of "$root" "$stage"
+done
+
+# The OpenTofu tests hold with two prod VMs: names in order, different subnets.
+mkdir "$two/terraform/aws-stage-vms/.terraform"
+ln -s "$root/terraform/aws-stage-vms/.terraform/providers" "$two/terraform/aws-stage-vms/.terraform/providers"
+tofu -chdir="$two/terraform/aws-stage-vms" test -no-color >"$tmp/out" 2>&1 || cat "$tmp/out"
+expect "two-VM copy: tofu test passes" grep -Eq '^Success! [1-9][0-9]* passed, 0 failed\.$' "$tmp/out"
+expect "two-VM copy: two VMs in different subnets" grep -q 'run "prod_vms_named_and_in_different_subnets"... pass' "$tmp/out"
 
 [ "$fail" -eq 0 ] && echo "PASS"
 exit "$fail"

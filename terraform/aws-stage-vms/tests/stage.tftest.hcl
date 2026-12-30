@@ -1,4 +1,6 @@
 # Plan-only tests with a mocked provider: no AWS call, no credentials, no state.
+# scripts/test_aws_converge_stub.sh runs this file again on a temporary copy with
+# two prod VMs, where it rewrites the expected prod list below.
 mock_provider "aws" {}
 
 override_data {
@@ -23,6 +25,16 @@ run "rejects_unknown_stage" {
   expect_failures = [var.stage]
 }
 
+run "rejects_removed_stage_sit" {
+  command = plan
+
+  variables {
+    stage = "sit"
+  }
+
+  expect_failures = [var.stage]
+}
+
 run "rejects_malformed_ami_id" {
   command = plan
 
@@ -33,7 +45,33 @@ run "rejects_malformed_ami_id" {
   expect_failures = [var.ami_id]
 }
 
-run "prod_has_two_vms_in_different_subnets" {
+run "qa_has_one_vm" {
+  command = plan
+
+  variables {
+    stage = "qa"
+  }
+
+  assert {
+    condition     = output.vm_names == ["qa"]
+    error_message = "vm_names must be qa."
+  }
+}
+
+run "uat_has_one_vm" {
+  command = plan
+
+  variables {
+    stage = "uat"
+  }
+
+  assert {
+    condition     = output.vm_names == ["uat"]
+    error_message = "vm_names must be uat."
+  }
+}
+
+run "prod_vms_named_and_in_different_subnets" {
   command = plan
 
   variables {
@@ -41,13 +79,21 @@ run "prod_has_two_vms_in_different_subnets" {
   }
 
   assert {
-    condition     = output.vm_names == ["prod-1", "prod-2"]
-    error_message = "vm_names must be prod-1, prod-2 in rollout order."
+    condition     = output.vm_names == ["prod"]
+    error_message = "vm_names must be the expected prod VMs in rollout order."
   }
 
   assert {
-    condition     = aws_instance.vm["prod-1"].subnet_id != aws_instance.vm["prod-2"].subnet_id
-    error_message = "subnet_id: prod-1 and prod-2 must be in different subnets."
+    condition     = length(distinct([for vm in aws_instance.vm : vm.subnet_id])) == length(output.vm_names)
+    error_message = "subnet_id: the prod VMs must be in different subnets."
+  }
+
+  assert {
+    condition = alltrue([for name in output.vm_names :
+      aws_instance.vm[name].tags["Name"] == "deploy-anywhere-vm-${name}" &&
+      aws_route53_record.vm[name].name == "${name}.deploy-anywhere-vm.internal"
+    ])
+    error_message = "each prod VM's Name tag and record must carry its short name."
   }
 }
 

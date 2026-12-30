@@ -22,7 +22,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 stage="${1:-}"
 if [ $# -ne 1 ] || ! vm_list="$(vms_for_stage "$stage")"; then
-  echo "usage: $0 <dev|qa|sit|uat|prod>" >&2
+  echo "usage: $0 <dev|qa|uat|prod>" >&2
   exit 2
 fi
 read -r -a vms <<<"$vm_list"

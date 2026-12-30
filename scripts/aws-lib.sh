@@ -8,8 +8,7 @@ aws_tf_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../terraform/aws-stage-vms" && 
 # local.vms in terraform/aws-stage-vms/locals.tf (test_aws_converge_stub.sh checks).
 vms_for_stage() {
   case "$1" in
-    dev | qa | sit | uat) echo "$1" ;;
-    prod) echo "prod-1 prod-2" ;;
+    dev | qa | uat | prod) echo "$1" ;;
     *) return 1 ;;
   esac
 }
