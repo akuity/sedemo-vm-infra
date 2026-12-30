@@ -7,8 +7,13 @@ on:
         description: free text
         required: false
         default: ""
+
+permissions: {}
+
 jobs:
   noop:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "noop ${{ inputs.note }}"
+      - env:
+          NOTE: ${{ inputs.note }}
+        run: echo "noop $NOTE"

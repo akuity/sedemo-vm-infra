@@ -2,6 +2,9 @@ name: runner-probe
 run-name: runner probe
 on:
   workflow_dispatch: {}
+
+permissions: {}
+
 jobs:
   probe:
     runs-on: homelab-vm-demo
