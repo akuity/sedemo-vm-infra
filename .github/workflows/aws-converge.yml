@@ -1,0 +1,30 @@
+name: aws-converge
+run-name: aws-converge ${{ inputs.stage }} @ ${{ inputs.platform_ref }}
+
+# The only workflow that deploys. Kargo dispatches it and waits for success.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Stage to converge
+        type: choice
+        required: true
+        options: [dev, qa, sit, uat, prod]
+      platform_ref:
+        description: Commit SHA on sedemo-platform branch rendered/deploy-anywhere-vm/<stage>
+        type: string
+        required: true
+
+jobs:
+  converge:
+    # The called job holds the stage's lock; taking it here too would deadlock.
+    # It gets no more permissions than granted here: with fewer than it requests
+    # GitHub rejects the run before any step.
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+    uses: ./.github/workflows/aws-converge-stage.yml
+    with:
+      stage: ${{ inputs.stage }}
+      platform_ref: ${{ inputs.platform_ref }}

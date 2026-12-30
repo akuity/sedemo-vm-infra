@@ -1,3 +1,7 @@
 self-hosted-runner:
   labels:
     - homelab-vm-demo
+paths:
+  .github/workflows/aws-*.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'   # GitHub added `queue` after actionlint 1.7.12

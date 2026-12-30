@@ -1,0 +1,29 @@
+---
+# Dynamic inventory of the deploy-anywhere-vm EC2 instances, reached over SSM
+# (no inbound SSH). Credentials come from the standard AWS environment.
+plugin: amazon.aws.aws_ec2
+regions:
+  - us-west-2
+
+# This demo's running instances only.
+filters:
+  tag:demo: deploy-anywhere-vm
+  instance-state-name:
+    - running
+
+hostnames:
+  - tag:Name
+
+# EC2 tag stage=dev becomes group tag_stage_dev.
+keyed_groups:
+  - key: tags.stage
+    prefix: tag_stage
+
+# Values are Jinja2 expressions, so literals carry inner quotes.
+# SSM connects by instance ID; deploy.yml checks that ansible_host is an IPv4.
+compose:
+  ansible_host: private_ip_address
+  ansible_connection: "'amazon.aws.aws_ssm'"
+  ansible_aws_ssm_instance_id: instance_id
+  ansible_aws_ssm_bucket_name: "'sedemo-deploy-anywhere-vm-ssm-218691292270'"
+  ansible_aws_ssm_region: "'us-west-2'"

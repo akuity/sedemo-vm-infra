@@ -1,0 +1,5 @@
+---
+collections:
+  # EC2 inventory plugin and SSM connection plugin.
+  - name: amazon.aws
+    version: "12.1.0"

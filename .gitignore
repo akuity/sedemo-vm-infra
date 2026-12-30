@@ -5,3 +5,5 @@
 ansible/artifact/
 .ansible/
 packer/ubuntu-2404/packages.txt
+packer/aws-ubuntu-2404/packages.txt
+packer/aws-ubuntu-2404/manifest.json
