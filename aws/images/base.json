@@ -1,0 +1,8 @@
+{
+  "template": "ubuntu-2404-arm64-base-202612300156",
+  "ami_id": "ami-0b6bcf329fa983a1d",
+  "region": "us-west-2",
+  "arch": "arm64",
+  "built": "2026-12-30T01:56:33Z",
+  "packer_commit": "a4ef43268184461d9c8ef91f346b175248cde29e"
+}
