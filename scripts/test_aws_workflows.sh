@@ -45,13 +45,16 @@ for f in "${files[@]}"; do
 done
 
 # --- c, c2, w: triggers, and wake cannot deploy -------------------------------
-expect "c: sleep runs at 17 3 * * * and on demand" is aws-sleep \
-  '(.on | keys) == ["schedule","workflow_dispatch"] and [.on.schedule[].cron] == ["17 3 * * *"]'
+expect "c: sleep runs hourly at minute 17 and on demand" is aws-sleep \
+  '(.on | keys) == ["schedule","workflow_dispatch"] and [.on.schedule[].cron] == ["17 * * * *"]'
 expect "c: sleep input now is boolean, default false" is aws-sleep \
   '.on.workflow_dispatch.inputs | keys == ["now"] and .now.type == "boolean" and .now.default == false'
 expect "c: sleep passes SLEEP_NOW and the stage" is aws-sleep \
   '[.jobs.sleep.steps[] | select(runs("scripts/aws-sleep.sh"))] | length == 1 and
     (.[0] | .run == "scripts/aws-sleep.sh \"$STAGE\"" and .env.SLEEP_NOW == "${{ inputs.now || false }}" and .env.STAGE == "${{ matrix.stage }}")'
+expect "c: only a scheduled sleep has the awake limit, 3 hours" is aws-sleep \
+  '[.. | objects | select(has("SLEEP_AFTER_SECONDS")).SLEEP_AFTER_SECONDS] ==
+    ["${{ github.event_name == \u0027schedule\u0027 && \u002710800\u0027 || \u0027\u0027 }}"]'
 expect "c2: wake is workflow_dispatch without inputs" is aws-wake \
   '(.on | keys) == ["workflow_dispatch"] and ((.on.workflow_dispatch.inputs // {}) | length == 0)'
 expect "w: wake calls no workflow and names no deploy tool, ref or other repo" is aws-wake \
@@ -254,7 +257,7 @@ expect "i: actionlint exception covers aws-*.yml only" is actionlint \
   '(.paths | keys) == [".github/workflows/aws-*.yml"] and (."self-hosted-runner".labels == ["homelab-vm-demo"])
     and .paths[".github/workflows/aws-*.yml"].ignore == ["unexpected key \"queue\" for \"concurrency\" section"]'
 
-# --- j: the nightly sleep is enabled before anything can fail -----------------
+# --- j: the scheduled sleep is enabled before anything can fail ---------------
 enable_first() { # <file> <job> <script>
   is "$1" 'steps_of($job) | index_of("gh workflow enable aws-sleep.yml") as $enable
     | (.[$enable].env.GH_TOKEN == "${{ github.token }}") and $enable < index_of($script)' --arg job "$2" --arg script "$3"

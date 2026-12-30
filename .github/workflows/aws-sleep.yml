@@ -2,7 +2,8 @@ name: aws-sleep
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    # Hourly: stops a stage 3 to 4 hours after its last wake or converge.
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       now:
@@ -38,4 +39,6 @@ jobs:
           STAGE: ${{ matrix.stage }}
           # A scheduled run has no inputs, so now would be empty.
           SLEEP_NOW: "${{ inputs.now || false }}"
+          # The 3-hour awake limit is for scheduled runs only.
+          SLEEP_AFTER_SECONDS: "${{ github.event_name == 'schedule' && '10800' || '' }}"
         run: scripts/aws-sleep.sh "$STAGE"

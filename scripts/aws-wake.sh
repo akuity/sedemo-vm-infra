@@ -104,5 +104,5 @@ done
 [ "$failed" = false ] || exit 1
 
 # Sleep leaves a stage alone for a while after this time. Here the tag records
-# the wake, not a deploy: a wake just before the nightly sleep keeps its grace.
+# the wake, not a deploy: waking again restarts the awake limit.
 aws ec2 create-tags --resources "${all[@]}" --tags "Key=last-converged,Value=$(date +%s)"
