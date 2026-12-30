@@ -7,8 +7,12 @@
 # release after converge gives the lock up, so a recently converged stage is
 # left running until the grace since its last-converged tag is over.
 #
+# With SLEEP_AFTER_SECONDS set, as in the scheduled run, it never waits: it stops
+# the stage only when its last converge, wake or VM start is that long ago.
+#
 # Environment:
-#   SLEEP_GRACE_SECONDS (900), SLEEP_NOW (false; true skips the grace)
+#   SLEEP_GRACE_SECONDS (900), SLEEP_NOW (false; true skips the grace and the limit)
+#   SLEEP_AFTER_SECONDS (empty: no limit; the schedule sets 10800)
 #   aws and jq on PATH; AWS credentials
 set -euo pipefail
 
@@ -21,6 +25,7 @@ if [ $# -ne 1 ] || ! vms_for_stage "$stage" >/dev/null; then
   exit 2
 fi
 grace="${SLEEP_GRACE_SECONDS:-900}"
+limit="${SLEEP_AFTER_SECONDS:-}"
 
 # Lookups are plain assignments, so set -e stops the run when one fails.
 running="$(instance_ids "$stage" running)"
@@ -32,15 +37,31 @@ read -r -a ids <<<"$running"
 
 if [ "${SLEEP_NOW:-false}" != "true" ]; then
   described="$(aws ec2 describe-instances --instance-ids "${ids[@]}" --output json)"
-  # Newest tag in the stage; 0 when no VM has one.
-  last="$(jq -n 'input | [.Reservations[].Instances[].Tags[]?
-    | select(.Key == "last-converged").Value | select(test("^[0-9]+$")) | tonumber] | max // 0' <<<"$described")"
-  remaining=$((last + grace - $(date +%s)))
-  # A tag from a clock that runs ahead never makes the wait longer than the grace.
-  [ "$remaining" -le "$grace" ] || remaining="$grace"
-  if [ "$remaining" -gt 0 ]; then
-    echo "${stage}: converged recently, waiting ${remaining}s"
-    sleep "$remaining"
+  now="$(date +%s)"
+  tags='[.Reservations[].Instances[].Tags[]?
+    | select(.Key == "last-converged").Value | select(test("^[0-9]+$")) | tonumber]'
+  if [ -n "$limit" ]; then
+    # Newest tag or launch in the stage. A tag in the future is ignored: counted
+    # as now, it would keep the VMs up until that time. A launch time is AWS's own
+    # clock, so one in the future means the VM has just started.
+    since="$(jq -n --argjson now "$now" 'input | ('"$tags"' | map(select(. <= $now)))
+      + [.Reservations[].Instances[].LaunchTime | sub("(\\.[0-9]+)?(Z|\\+00:00)$"; "Z")
+        | fromdateiso8601 | [., $now] | min] | max' <<<"$described")"
+    left=$((since + limit - now))
+    if [ "$left" -gt 0 ]; then
+      echo "${stage}: awake for $((now - since))s, limit ${limit}s: leaving it up, ${left}s left"
+      exit 0
+    fi
+  else
+    # Newest tag in the stage; 0 when no VM has one.
+    last="$(jq -n "input | $tags | max // 0" <<<"$described")"
+    remaining=$((last + grace - now))
+    # A tag from a clock that runs ahead never makes the wait longer than the grace.
+    [ "$remaining" -le "$grace" ] || remaining="$grace"
+    if [ "$remaining" -gt 0 ]; then
+      echo "${stage}: converged recently, waiting ${remaining}s"
+      sleep "$remaining"
+    fi
   fi
 fi
 

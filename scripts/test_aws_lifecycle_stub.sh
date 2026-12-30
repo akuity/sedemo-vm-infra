@@ -15,7 +15,7 @@ stubs=(tofu aws sleep gh curl wget terraform packer kubectl kargo ssh session-ma
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
 for v in $(compgen -e AWS_ || true); do unset "$v"; done
-unset SLEEP_GRACE_SECONDS SLEEP_NOW
+unset SLEEP_GRACE_SECONDS SLEEP_NOW SLEEP_AFTER_SECONDS
 export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
 
 for t in "${stubs[@]}"; do
@@ -139,9 +139,10 @@ world() {
     HostedZones: [{Id: "/hostedzone/Z1", Name: "deploy-anywhere-vm.internal."}, {Id: "/hostedzone/Z2", Name: "other.internal."}],
     Records: {"/hostedzone/Z1": [{Name: "deploy-anywhere-vm.internal.", Type: "SOA"}],
               "/hostedzone/Z2": [{Name: "app.other.internal.", Type: "A"}]}
-  } | def vm($short; $stage; $state; $last): {InstanceId: "i-\($short)", State: {Name: $state},
+  } | def vm($short; $stage; $state; $last; $launch): {InstanceId: "i-\($short)", State: {Name: $state}, LaunchTime: $launch,
         Tags: ([{Key: "demo", Value: "deploy-anywhere-vm"}, {Key: "stage", Value: $stage}]
           + if $last == "" then [] else [{Key: "last-converged", Value: $last}] end)};
+      def vm($short; $stage; $state; $last): vm($short; $stage; $state; $last; "2026-01-01T00:00:00+00:00");
   '"${1:-.}" >"$tmp/world.json"
 }
 ago() { echo $(($(date +%s) - $1)); }
@@ -183,6 +184,81 @@ expect_not "sleep: a failed tag lookup fails" test "$rc" -eq 0
 expect_not "sleep: a failed tag lookup stops nothing" has stop-instances
 run aws-sleep.sh prd
 expect "sleep: unknown stage exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
+
+# --- sleep, scheduled: only after the awake limit -----------------------------
+# launched <seconds ago> [suffix]: a LaunchTime as the AWS CLI prints it.
+launched() { jq -rn --argjson t "$(ago "$1")" --arg z "${2:-+00:00}" '$t | todate | rtrimstr("Z") + $z'; }
+# prod_vms <tag 1> <launch 1> <tag 2> <launch 2>
+prod_vms() { world ".Instances += [vm(\"prod-1\"; \"prod\"; \"running\"; \"$1\"; \"$2\"), vm(\"prod-2\"; \"prod\"; \"running\"; \"$3\"; \"$4\")]"; }
+one_vm() { world ".Instances += [vm(\"dev\"; \"dev\"; \"running\"; \"$1\"; \"$2\")]"; }
+scheduled() { run aws-sleep.sh "$1" SLEEP_AFTER_SECONDS=10800 "${@:2}"; }
+# stays_up <min> <max>: exits 0 at once, stops nothing, and says how long is left.
+stays_up() {
+  local left
+  [ "$rc" -eq 0 ] && ! has stop-instances && ! has 'sleep ' || return 1
+  left="$(sed -n 's/.* \([0-9]*\)s left$/\1/p' "$tmp/out")"
+  [ -n "$left" ] && [ "$left" -ge "$1" ] && [ "$left" -le "$2" ]
+}
+
+one_vm "$(ago 10000)" "$(launched 10100)"
+scheduled dev
+expect "k: under the limit: stays up, about 800s left" stays_up 790 800
+one_vm "$(ago 10800)" "$(launched 10900)"
+scheduled dev
+expect "k: exactly at the limit: stops at once" stops_at_once i-dev
+one_vm "$(ago 20000)" "$(launched 20100)"
+scheduled dev
+expect "k: over the limit: stops at once" stops_at_once i-dev
+one_vm "$(ago 100)" "$(launched 20000)"
+scheduled dev
+expect "k: tag newer than launch: the tag counts" stays_up 10690 10700
+one_vm "$(ago 20000)" "$(launched 100)"
+scheduled dev
+expect "k: launch newer than tag: the launch counts" stays_up 10690 10700
+for suffix in Z .000Z; do
+  one_vm "" "$(launched 100 "$suffix")"
+  scheduled dev
+  expect "k: launch time ending in ${suffix} is read" stays_up 10690 10700
+done
+one_vm "" "$(launched 100)"
+scheduled dev
+expect "k: no tag, just launched: stays up" stays_up 10690 10700
+one_vm "" "$(launched 20000)"
+scheduled dev
+expect "k: no tag, launched long ago: stops at once" stops_at_once i-dev
+one_vm "$(ago -50000)" "$(launched 20000)"
+scheduled dev
+expect "k: a tag in the future is ignored: stops at once" stops_at_once i-dev
+one_vm "$(ago -50000)" "$(launched 100)"
+scheduled dev
+expect "k: a tag in the future is ignored: the launch counts" stays_up 10690 10700
+one_vm "" "$(launched -5000)"
+scheduled dev
+expect "k: a launch in the future counts as now" stays_up 10800 10800
+prod_vms "$(ago 20000)" "$(launched 20000)" "$(ago 100)" "$(launched 20000)"
+scheduled prod
+expect "k: prod: the newest tag counts for both" stays_up 10690 10700
+prod_vms "$(ago 20000)" "$(launched 100)" "$(ago 20000)" "$(launched 20000)"
+scheduled prod
+expect "k: prod: the newest launch counts for both" stays_up 10690 10700
+prod_vms "$(ago 20000)" "$(launched 20000)" "$(ago 11000)" "$(launched 20000)"
+scheduled prod
+expect "k: prod: both over the limit: one stop-instances call" stops_at_once "i-prod-1 i-prod-2"
+scheduled prod FAIL="Name=instance-state-name"
+expect_not "k: a failed instance lookup fails" test "$rc" -eq 0
+scheduled prod FAIL="--instance-ids"
+expect_not "k: a failed time lookup fails" test "$rc" -eq 0
+expect_not "k: a failed time lookup stops nothing" has stop-instances
+dev_vm stopped "$(ago 100)"
+scheduled dev
+expect "k: no running VMs: exits 0 and says so" says "no running VMs"
+expect "k: no running VMs: one call, nothing stopped" test "$rc" -eq 0 -a "$(wc -l <"$calls")" -eq 1
+
+one_vm "$(ago 100)" "$(launched 100)"
+run aws-sleep.sh dev SLEEP_AFTER_SECONDS=
+expect "l: on demand (empty limit): only the grace, then stops" slept 790 800
+run aws-sleep.sh dev SLEEP_AFTER_SECONDS= SLEEP_NOW=true
+expect "l: on demand with now: stops at once" stops_at_once i-dev
 
 # --- destroy ------------------------------------------------------------------
 echo resources >"$tmp/state-deploy-anywhere-vm_prod_terraform.tfstate"
