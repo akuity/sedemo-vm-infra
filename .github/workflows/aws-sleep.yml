@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [dev, qa, uat, prod]
+        stage: [dev, qa, prod-east, prod-west]
     # The stage's lock: waits for a running converge or wake.
     concurrency:
       group: deploy-anywhere-vm-${{ matrix.stage }}

@@ -14,12 +14,12 @@ repo="$root" # whose scripts wake uses: $root or $two
 instances="$tmp/instances" # one line per VM: <short> <id> <state>
 stubs=(aws ansible sleep tofu crane ansible-playbook gh git curl wget terraform packer ssh session-manager-plugin)
 
-# two: a copy of the repo parts under test whose two stage lists give prod two VMs.
+# two: a copy of the repo parts under test whose two stage lists give prod-east two VMs.
 # The loops over a stage's VMs are tested there, as no real stage has two.
 two="$tmp/two"
 mkdir -p "$two/scripts" "$two/terraform/aws-stage-vms" "$two/ansible"
 cp "$root"/scripts/aws-*.sh "$two/scripts/"
-sed 's/ | prod) /) /; s/^  case .* in$/& prod) echo "prod-1 prod-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
+sed 's/ | prod-east / /; s/^  case .* in$/& prod-east) echo "prod-east-1 prod-east-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
 for v in $(compgen -e AWS_ || true); do unset "$v"; done
@@ -169,12 +169,12 @@ expect "w4: only looked, no other call" only_reads
 w7 w4
 
 repo="$two"
-expect "two-VM copy: prod is prod-1, prod-2" test "$(bash -c '. "$1" && vms_for_stage prod' _ "$two/scripts/aws-lib.sh")" = "prod-1 prod-2"
-echo "prod-1 i-prod-1 stopped" >"$instances"
-wake -- prod
-expect "w5: prod-2 missing: prod-1 started and checked" in_order 'start-instances --instance-ids i-prod-1' "$(uri prod-1)"
+expect "two-VM copy: prod-east is prod-east-1, prod-east-2" test "$(bash -c '. "$1" && vms_for_stage prod-east' _ "$two/scripts/aws-lib.sh")" = "prod-east-1 prod-east-2"
+echo "prod-east-1 i-prod-east-1 stopped" >"$instances"
+wake -- prod-east
+expect "w5: prod-east-2 missing: prod-east-1 started and checked" in_order 'start-instances --instance-ids i-prod-east-1' "$(uri prod-east-1)"
 expect "w5: exits 1" test "$rc" -eq 1
-expect "w5: names prod-2" says "prod-2 is missing: promote prod again"
+expect "w5: names prod-east-2" says "prod-east-2 is missing: promote prod-east again"
 expect_not "w5: no tag" has create-tags
 w7 w5
 repo="$root"
@@ -188,21 +188,21 @@ w7 w6
 
 # --- a stage with two VMs, then retries and failed lookups --------------------
 repo="$two"
-prod() { printf '%s\n' "prod-1 i-prod-1 $1" "prod-2 i-prod-2 $2" >"$instances"; }
-prod stopped stopping
-wake -- prod
-expect "prod: both started in one call, checked in turn" in_order \
-  'start-instances --instance-ids i-prod-1 i-prod-2' "$(uri prod-1)" "$(uri prod-2)" 'create-tags'
-expect "prod: both tagged" tagged "i-prod-1 i-prod-2"
-prod running running
-wake FAIL_ON=prod-1 -- prod
-expect "prod: an unhealthy prod-1 does not hide prod-2" has "$(uri prod-2)"
-expect "prod: and still exits 1 without a tag" test "$rc $(grep -c create-tags "$calls" || true)" = "1 0"
+two_vms() { printf '%s\n' "prod-east-1 i-prod-east-1 $1" "prod-east-2 i-prod-east-2 $2" >"$instances"; }
+two_vms stopped stopping
+wake -- prod-east
+expect "prod-east: both started in one call, checked in turn" in_order \
+  'start-instances --instance-ids i-prod-east-1 i-prod-east-2' "$(uri prod-east-1)" "$(uri prod-east-2)" 'create-tags'
+expect "prod-east: both tagged" tagged "i-prod-east-1 i-prod-east-2"
+two_vms running running
+wake FAIL_ON=prod-east-1 -- prod-east
+expect "prod-east: an unhealthy prod-east-1 does not hide prod-east-2" has "$(uri prod-east-2)"
+expect "prod-east: and still exits 1 without a tag" test "$rc $(grep -c create-tags "$calls" || true)" = "1 0"
 repo="$root"
-echo "prod i-prod stopped" >"$instances"
-wake -- prod
-expect "prod: its one VM is started, checked and tagged" in_order 'start-instances --instance-ids i-prod' "$(uri prod)" 'create-tags'
-expect "prod: exits 0" test "$rc" -eq 0
+echo "prod-east i-prod-east stopped" >"$instances"
+wake -- prod-east
+expect "prod-east: its one VM is started, checked and tagged" in_order 'start-instances --instance-ids i-prod-east' "$(uri prod-east)" 'create-tags'
+expect "prod-east: exits 0" test "$rc" -eq 0
 echo "dev i-dev running" >"$instances"
 wake FAIL_ONCE=dev HEALTH_WAIT_SECONDS=60 -- dev
 expect "health check is retried" test "$rc $(grep -c '^ansible ' "$calls")" = "0 2"
@@ -222,8 +222,10 @@ wake --
 expect "w8: no argument is a usage error, no call" usage_error
 wake -- prd
 expect "w8: an unknown stage is a usage error, no call" usage_error
-wake -- sit
-expect "w8: sit is a usage error, no call" usage_error
+for stage in sit uat prod prod-approval; do
+  wake -- "$stage"
+  expect "w8: ${stage} is a usage error, no call" usage_error
+done
 
 [ "$fail" -eq 0 ] && echo "PASS"
 exit "$fail"

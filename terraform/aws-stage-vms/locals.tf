@@ -2,10 +2,10 @@ locals {
   # Stage to VM short names, in rollout order. Keep this a literal map of
   # lists of strings: the converge script's list is compared against it.
   vms = {
-    dev  = ["dev"]
-    qa   = ["qa"]
-    uat  = ["uat"]
-    prod = ["prod"]
+    dev         = ["dev"]
+    qa          = ["qa"]
+    "prod-east" = ["prod-east"]
+    "prod-west" = ["prod-west"]
   }
 
   # Short name to position; the position picks the subnet.

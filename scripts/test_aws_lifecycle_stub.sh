@@ -14,12 +14,12 @@ calls="$tmp/calls"
 repo="$root" # whose scripts run uses: $root or $two
 stubs=(tofu aws sleep gh curl wget terraform packer kubectl kargo ssh session-manager-plugin)
 
-# two: a copy of the repo parts under test whose two stage lists give prod two VMs.
+# two: a copy of the repo parts under test whose two stage lists give prod-east two VMs.
 # The loops over a stage's VMs are tested there, as no real stage has two.
 two="$tmp/two"
 mkdir -p "$two/scripts" "$two/terraform/aws-stage-vms"
 cp "$root"/scripts/aws-*.sh "$two/scripts/"
-sed 's/ | prod) /) /; s/^  case .* in$/& prod) echo "prod-1 prod-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
+sed 's/ | prod-east / /; s/^  case .* in$/& prod-east) echo "prod-east-1 prod-east-2" ;;/' "$root/scripts/aws-lib.sh" >"$two/scripts/aws-lib.sh"
 
 # Fail closed: no credentials, and (in run) a PATH of stubs plus system dirs.
 for v in $(compgen -e AWS_ || true); do unset "$v"; done
@@ -180,29 +180,33 @@ expect "e: no running VMs: exits 0" test "$rc" -eq 0
 expect "e: and says so" says "no running VMs"
 expect_not "e: and stops nothing" has stop-instances
 repo="$two"
-expect "two-VM copy: prod is prod-1, prod-2" test "$(bash -c '. "$1" && vms_for_stage prod' _ "$two/scripts/aws-lib.sh")" = "prod-1 prod-2"
-world ".Instances += [vm(\"prod-1\"; \"prod\"; \"running\"; \"$(ago 2000)\"), vm(\"prod-2\"; \"prod\"; \"running\"; \"$(ago 100)\")]"
-run aws-sleep.sh prod
-expect "f: prod: both instances in one stop-instances call" stops "i-prod-1 i-prod-2"
-expect "f: prod: the newest tag counts" slept 790 810
+expect "two-VM copy: prod-east is prod-east-1, prod-east-2" test "$(bash -c '. "$1" && vms_for_stage prod-east' _ "$two/scripts/aws-lib.sh")" = "prod-east-1 prod-east-2"
+world ".Instances += [vm(\"prod-east-1\"; \"prod-east\"; \"running\"; \"$(ago 2000)\"), vm(\"prod-east-2\"; \"prod-east\"; \"running\"; \"$(ago 100)\")]"
+run aws-sleep.sh prod-east
+expect "f: prod-east: both instances in one stop-instances call" stops "i-prod-east-1 i-prod-east-2"
+expect "f: prod-east: the newest tag counts" slept 790 810
 
 repo="$root"
-run aws-sleep.sh prod FAIL="Name=instance-state-name"
+run aws-sleep.sh prod-east FAIL="Name=instance-state-name"
 expect_not "sleep: a failed instance lookup fails" test "$rc" -eq 0
 expect_not "sleep: a failed instance lookup is not 'no running VMs'" says "no running VMs"
-run aws-sleep.sh prod FAIL="--instance-ids"
+run aws-sleep.sh prod-east FAIL="--instance-ids"
 expect_not "sleep: a failed tag lookup fails" test "$rc" -eq 0
 expect_not "sleep: a failed tag lookup stops nothing" has stop-instances
 run aws-sleep.sh prd
 expect "sleep: unknown stage exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
-run aws-sleep.sh sit
-expect "sleep: sit exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
+for stage in sit uat prod prod-approval; do
+  for script in sleep destroy; do
+    run "aws-$script.sh" "$stage"
+    expect "${script}: ${stage} exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
+  done
+done
 
 # --- sleep, scheduled: only after the awake limit -----------------------------
 # launched <seconds ago> [suffix]: a LaunchTime as the AWS CLI prints it.
 launched() { jq -rn --argjson t "$(ago "$1")" --arg z "${2:-+00:00}" '$t | todate | rtrimstr("Z") + $z'; }
 # prod_vms <tag 1> <launch 1> <tag 2> <launch 2>
-prod_vms() { world ".Instances += [vm(\"prod-1\"; \"prod\"; \"running\"; \"$1\"; \"$2\"), vm(\"prod-2\"; \"prod\"; \"running\"; \"$3\"; \"$4\")]"; }
+prod_vms() { world ".Instances += [vm(\"prod-east-1\"; \"prod-east\"; \"running\"; \"$1\"; \"$2\"), vm(\"prod-east-2\"; \"prod-east\"; \"running\"; \"$3\"; \"$4\")]"; }
 one_vm() { world ".Instances += [vm(\"dev\"; \"dev\"; \"running\"; \"$1\"; \"$2\")]"; }
 scheduled() { run aws-sleep.sh "$1" SLEEP_AFTER_SECONDS=10800 "${@:2}"; }
 # stays_up <min> <max>: exits 0 at once, stops nothing, and says how long is left.
@@ -250,18 +254,18 @@ scheduled dev
 expect "k: a launch in the future counts as now" stays_up 10800 10800
 repo="$two"
 prod_vms "$(ago 20000)" "$(launched 20000)" "$(ago 100)" "$(launched 20000)"
-scheduled prod
-expect "k: prod: the newest tag counts for both" stays_up 10690 10700
+scheduled prod-east
+expect "k: prod-east: the newest tag counts for both" stays_up 10690 10700
 prod_vms "$(ago 20000)" "$(launched 100)" "$(ago 20000)" "$(launched 20000)"
-scheduled prod
-expect "k: prod: the newest launch counts for both" stays_up 10690 10700
+scheduled prod-east
+expect "k: prod-east: the newest launch counts for both" stays_up 10690 10700
 prod_vms "$(ago 20000)" "$(launched 20000)" "$(ago 11000)" "$(launched 20000)"
-scheduled prod
-expect "k: prod: both over the limit: one stop-instances call" stops_at_once "i-prod-1 i-prod-2"
+scheduled prod-east
+expect "k: prod-east: both over the limit: one stop-instances call" stops_at_once "i-prod-east-1 i-prod-east-2"
 repo="$root"
-scheduled prod FAIL="Name=instance-state-name"
+scheduled prod-east FAIL="Name=instance-state-name"
 expect_not "k: a failed instance lookup fails" test "$rc" -eq 0
-scheduled prod FAIL="--instance-ids"
+scheduled prod-east FAIL="--instance-ids"
 expect_not "k: a failed time lookup fails" test "$rc" -eq 0
 expect_not "k: a failed time lookup stops nothing" has stop-instances
 dev_vm stopped "$(ago 100)"
@@ -276,20 +280,20 @@ run aws-sleep.sh dev SLEEP_AFTER_SECONDS= SLEEP_NOW=true
 expect "l: on demand with now: stops at once" stops_at_once i-dev
 
 # --- destroy ------------------------------------------------------------------
-echo resources >"$tmp/state-deploy-anywhere-vm_prod_terraform.tfstate"
+echo resources >"$tmp/state-deploy-anywhere-vm_prod-east_terraform.tfstate"
 echo resources >"$tmp/state-deploy-anywhere-vm_dev_terraform.tfstate"
 destroys() { # <stage>: exactly init with the stage's key, then destroy
   [ "$rc" -eq 0 ] && [ "$(wc -l <"$calls")" -eq 2 ] &&
     grep -Eq "^tofu [^ ]+ init .*-backend-config=key=deploy-anywhere-vm/$1/terraform\.tfstate\$" <<<"$(sed -n 1p "$calls")" &&
     grep -Eq "^tofu [^ ]+ destroy .*-var stage=$1 -var ami_id=ami-00000000\$" <<<"$(sed -n 2p "$calls")"
 }
-run aws-destroy.sh prod
-expect "g: tofu init with the stage's key, then tofu destroy, nothing else" destroys prod
+run aws-destroy.sh prod-east
+expect "g: tofu init with the stage's key, then tofu destroy, nothing else" destroys prod-east
 expect_not "g: no terminate-instances call" has terminate-instances
-expect "g: the stage's state is emptied" test ! -s "$tmp/state-deploy-anywhere-vm_prod_terraform.tfstate"
+expect "g: the stage's state is emptied" test ! -s "$tmp/state-deploy-anywhere-vm_prod-east_terraform.tfstate"
 expect "g: another stage's state is untouched" test -s "$tmp/state-deploy-anywhere-vm_dev_terraform.tfstate"
-run aws-destroy.sh prod
-expect "h: second run on the empty state exits 0" destroys prod
+run aws-destroy.sh prod-east
+expect "h: second run on the empty state exits 0" destroys prod-east
 run aws-destroy.sh qa
 expect "h: never-created state exits 0" destroys qa
 run aws-destroy.sh dev FAIL=" init "
@@ -299,8 +303,6 @@ run aws-destroy.sh dev FAIL=" destroy "
 expect_not "destroy: a failed destroy fails" test "$rc" -eq 0
 run aws-destroy.sh
 expect "destroy: no stage exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
-run aws-destroy.sh sit
-expect "destroy: sit exits 2 without a call" test "$rc" -eq 2 -a ! -s "$calls"
 
 # --- delete-amis --------------------------------------------------------------
 world '.Images += [
@@ -333,8 +335,8 @@ for call in describe-instances describe-volumes list-hosted-zones-by-name list-r
   expect_not "verify-empty: a failed ${call} is not 'empty'" says "empty:"
 done
 for state in running stopped shutting-down; do
-  world ".Instances += [vm(\"uat\"; \"uat\"; \"$state\"; \"\")]"
-  expect "j: ${state} instance left: exits 1 and lists it" finds "instance i-uat $state"
+  world ".Instances += [vm(\"prod-west\"; \"prod-west\"; \"$state\"; \"\")]"
+  expect "j: ${state} instance left: exits 1 and lists it" finds "instance i-prod-west $state"
 done
 world '.Volumes += [{VolumeId: "vol-1", State: "available", Tags: [{Key: "demo", Value: "deploy-anywhere-vm"}]}]'
 expect "j: volume left: exits 1 and lists it" finds "volume vol-1"

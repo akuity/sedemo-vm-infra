@@ -70,7 +70,7 @@ expect "w: wake is one job and its last step is aws-wake.sh with the stage" is a
 for f in aws-sleep aws-wake aws-destroy; do
   expect "d: ${f}: one matrix, all four stages, fail-fast false" is "$f" \
     '[.jobs[] | select(.strategy != null).strategy] | length == 1 and
-      all(.matrix == {"stage": ["dev","qa","uat","prod"]} and ."fail-fast" == false)'
+      all(.matrix == {"stage": ["dev","qa","prod-east","prod-west"]} and ."fail-fast" == false)'
 done
 
 # --- e: the ref step refuses everything but a commit of the rendered branch ---
@@ -119,6 +119,8 @@ expect "e: ref that is not an ancestor refused" refused
 ref_step "$sha"
 expect "e: ref on the rendered branch accepted" test "$rc" = 0
 expect "e: it fetched the stage's rendered branch" grep -q "fetch .*refs/heads/rendered/deploy-anywhere-vm/dev:" "$tmp/calls"
+ref_step "$sha" STAGE=prod-east
+expect "e: prod-east: it fetched rendered/deploy-anywhere-vm/prod-east" grep -q "fetch .*refs/heads/rendered/deploy-anywhere-vm/prod-east:" "$tmp/calls"
 
 # The same step with real git, its GitHub URL rewritten to a local fixture.
 g() { env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=t -c user.email=t -c commit.gpgsign=false -C "$tmp/fixture" "$@"; }
@@ -203,7 +205,7 @@ expect "g: then AMIs when asked, then the empty check" is aws-destroy \
 expect "h: aws-converge takes exactly stage and platform_ref, required, no default" is aws-converge \
   '(.on | keys) == ["workflow_dispatch"] and (.on.workflow_dispatch.inputs | keys) == ["platform_ref","stage"]
     and .on.workflow_dispatch.inputs.platform_ref.required == true and (.on.workflow_dispatch.inputs.platform_ref | has("default") | not)
-    and (.on.workflow_dispatch.inputs.stage | .required == true and .type == "choice" and .options == ["dev","qa","uat","prod"])'
+    and (.on.workflow_dispatch.inputs.stage | .required == true and .type == "choice" and .options == ["dev","qa","prod-east","prod-west"])'
 expect "h: aws-converge passes both on, in one job" is aws-converge \
   '[.jobs[]] | length == 1 and (.[0] | .uses == "./.github/workflows/aws-converge-stage.yml"
     and .with == {"stage": "${{ inputs.stage }}", "platform_ref": "${{ inputs.platform_ref }}"})'
